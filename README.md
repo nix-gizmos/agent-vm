@@ -1030,11 +1030,19 @@ The guest gets `HTTP(S)_PROXY` pointing at it, and:
   fail upstream, 401) and records `would_deny` — except that with
   `API_BUDGET_TOKENS` set, a path whose spend the proxy cannot read (a
   batch) is refused `over_budget` in both modes (see
-  [API budget](#api-budget)). The grant binds the host's key, not every
-  token: Claude's allowlist has `anthropic.com` for its other calls (feature
-  flags, telemetry, mcp-proxy), so a client holding its own token, as under
-  OAuth login, can still reach any API path through a `CONNECT` tunnel —
-  outside the grant and outside the budget.
+  [API budget](#api-budget)).
+- **A token of the guest's own stays on the grant too.** Under OAuth login
+  the client holds its own token, and a `CONNECT` tunnel to
+  `api.anthropic.com` would take it to every API path, outside the grant and
+  the budget. Claude's endpoint closes that tunnel by default: Claude Code
+  sends the model API through the endpoint, and works with its direct calls to
+  `api.anthropic.com` refused (prompts, tools, `/status`, `/usage`; the OAuth
+  refresh goes to `platform.claude.com`). The launcher turns Claude Code's
+  nonessential traffic off with it (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`,
+  which `EXTRA_ENV` can override), and the exit summary counts the refusals as
+  expected. `EGRESS_BUILTIN_TUNNEL=open` opens the tunnel again, e.g. for
+  claude.ai connectors (untested). Gemini's and Codex's hosts are not measured
+  yet and stay open.
 - **Everything else is an opaque `CONNECT` tunnel**, never decrypted,
   checked against the same tiered allowlist as `alert` — with one addition:
   an entry may grant a port, e.g. `github.com:22` for git over SSH (ssh is
@@ -1299,6 +1307,7 @@ Rebuild with `make claude`.
 | `API_BUDGET_REQUESTS` | Requests the session may send to each model endpoint in `shadow`/`enforce`; past it the proxy refuses them (403). See [API budget](#api-budget) | (none) |
 | `API_BUDGET_TOKENS` | Tokens (input, cache and output together) the session may spend on each model endpoint in `shadow`/`enforce` — Anthropic's API only; refused on gemini and codex. See [API budget](#api-budget) | (none) |
 | `EGRESS_ENDPOINTS` | JSON file of user-defined credentialed endpoints for `shadow`/`enforce` — a forge, a registry, an internal API: the credential stays with the proxy on the host, the guest gets `EGRESS_ENDPOINT_<NAME>_URL`, and `git: true` routes the forge's git URLs there. Refused in the other modes. See [User-defined endpoints](#user-defined-endpoints-egress_endpoints) | (none) |
+| `EGRESS_BUILTIN_TUNNEL` | `open` or `closed`: the `CONNECT` tunnel to the built-in model endpoints' hosts in `shadow`/`enforce`. Closed, a token of the guest's own reaches only the endpoint's paths and budget. Unset, Claude's (`api.anthropic.com`) is closed and Gemini's and Codex's are open; `open` restores the tunnel, e.g. for claude.ai connectors. See [Sealed modes](#sealed-modes-shadow-and-enforce) | (per endpoint) |
 | `EGRESS_KEEP_PCAP` | Set to keep the raw capture after the summary is written; by default it is deleted and only the report persists | (unset) |
 | `EGRESS_PCAP_MAXLEN` | Captured bytes per packet in `monitor`/`alert` | `4096` |
 | `EXTRA_ENV` | Extra environment variables to forward into the VM, comma-separated. `FOO=bar` assigns a literal value; a bare `FOO` forwards `$FOO` from the host environment (keeps secrets off the command line). | (none) |

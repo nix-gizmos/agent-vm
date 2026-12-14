@@ -64,15 +64,18 @@
       # usage names the proxy's token parser for the endpoint's responses
       # (only "anthropic" exists): set, the session's tokens are counted, and
       # API_BUDGET_TOKENS can cap them; unset, only requests are.
-      # Their tunnel stays "open" (the proxy's CONNECT to the upstream host is
-      # left to the allowlist): Claude Code also calls api.anthropic.com
-      # through the tunnel (feature flags, telemetry, mcp-proxy), and closing
-      # it breaks Claude until those calls go through the endpoint
-      # (microvm-policy#14).
+      # tunnel is the default for the proxy's CONNECT to the upstream host
+      # (EGRESS_BUILTIN_TUNNEL overrides it): "closed" refuses it, so a token
+      # the guest holds itself (OAuth) reaches only the granted paths, within
+      # the budget (microvm-policy#14). Claude Code sends only /v1/messages
+      # through the endpoint and some calls to api.anthropic.com directly;
+      # measured, it works with those refused (prompts, tools, /status,
+      # /usage; the OAuth refresh goes to platform.claude.com). Gemini's and
+      # Codex's hosts are not measured yet, so they stay "open".
       egressEndpoints = rec {
-        claude = [ { prefix = "/anthropic"; upstream = "https://api.anthropic.com"; keyVar = "ANTHROPIC_API_KEY"; header = "x-api-key"; baseUrlVar = "ANTHROPIC_BASE_URL"; allowedPaths = [ "/v1/messages$" "/v1/messages/count_tokens$" ]; usage = "anthropic"; } ];
-        gemini = [ { prefix = "/gemini"; upstream = "https://generativelanguage.googleapis.com"; keyVar = "GEMINI_API_KEY"; header = "x-goog-api-key"; baseUrlVar = "GOOGLE_GEMINI_BASE_URL"; allowedPaths = [ "/v1beta/models" "/v1/models" ]; } ];
-        codex  = [ { prefix = "/openai"; upstream = "https://api.openai.com"; keyVar = "OPENAI_API_KEY"; header = "authorization"; baseUrlVar = "OPENAI_BASE_URL"; allowedPaths = [ "/v1/responses" "/v1/chat/completions" "/v1/models" ]; } ];
+        claude = [ { prefix = "/anthropic"; upstream = "https://api.anthropic.com"; keyVar = "ANTHROPIC_API_KEY"; header = "x-api-key"; baseUrlVar = "ANTHROPIC_BASE_URL"; allowedPaths = [ "/v1/messages$" "/v1/messages/count_tokens$" ]; usage = "anthropic"; tunnel = "closed"; } ];
+        gemini = [ { prefix = "/gemini"; upstream = "https://generativelanguage.googleapis.com"; keyVar = "GEMINI_API_KEY"; header = "x-goog-api-key"; baseUrlVar = "GOOGLE_GEMINI_BASE_URL"; allowedPaths = [ "/v1beta/models" "/v1/models" ]; tunnel = "open"; } ];
+        codex  = [ { prefix = "/openai"; upstream = "https://api.openai.com"; keyVar = "OPENAI_API_KEY"; header = "authorization"; baseUrlVar = "OPENAI_BASE_URL"; allowedPaths = [ "/v1/responses" "/v1/chat/completions" "/v1/models" ]; tunnel = "open"; } ];
         pi = claude ++ gemini ++ codex;
       };
 
@@ -155,7 +158,7 @@
             if [ -n "$_EGRESS_BUDGET_REQUESTS$_EGRESS_EP_TOKENS" ]; then
               _EGRESS_EP_BUDGET=",\"budget\":{\"maxRequests\":''${_EGRESS_BUDGET_REQUESTS:-0},\"maxTokens\":''${_EGRESS_EP_TOKENS:-0}}"
             fi
-            _EGRESS_EPS="$_EGRESS_EPS,{\"prefix\":\"${ep.prefix}\",\"upstream\":\"${ep.upstream}\",\"keyEnv\":\"$_EGRESS_EP_KEYENV\",\"header\":\"${ep.header}\",\"allowedPaths\":${lib.replaceStrings [ "\"" ] [ "\\\"" ] (builtins.toJSON ep.allowedPaths)},\"tunnel\":\"open\"${lib.optionalString (ep ? usage) ",\\\"usage\\\":\\\"${ep.usage}\\\""}$_EGRESS_EP_BUDGET}"'') flavorEndpoints;
+            _EGRESS_EPS="$_EGRESS_EPS,{\"prefix\":\"${ep.prefix}\",\"upstream\":\"${ep.upstream}\",\"keyEnv\":\"$_EGRESS_EP_KEYENV\",\"header\":\"${ep.header}\",\"allowedPaths\":${lib.replaceStrings [ "\"" ] [ "\\\"" ] (builtins.toJSON ep.allowedPaths)},\"tunnel\":\"''${EGRESS_BUILTIN_TUNNEL:-${ep.tunnel}}\"${lib.optionalString (ep ? usage) ",\\\"usage\\\":\\\"${ep.usage}\\\""}$_EGRESS_EP_BUDGET}"'') flavorEndpoints;
           # The endpoints whose tokens the proxy can count.
           egressMetered = lib.filter (ep: ep ? usage) flavorEndpoints;
           egressProxySetenv = lib.concatMapStringsSep "\n" (ep: ''
@@ -466,6 +469,18 @@
           echo "error: API_BUDGET_TOKENS: the egress proxy cannot count ${agentName}'s tokens (it reads only Anthropic's usage); API_BUDGET_REQUESTS caps it by requests" >&2
           exit 1
         fi'' else ""}
+        # EGRESS_BUILTIN_TUNNEL: open|closed for the built-in model endpoints'
+        # hosts, overriding each endpoint's default (egressEndpoints.tunnel;
+        # README "Sealed modes"). Only the sealed modes have a proxy to apply it.
+        case "''${EGRESS_BUILTIN_TUNNEL:-}" in
+          "" | open | closed) ;;
+          *)
+            echo "error: EGRESS_BUILTIN_TUNNEL must be open or closed, not '$EGRESS_BUILTIN_TUNNEL'" >&2
+            exit 1 ;;
+        esac
+        if [ -n "''${EGRESS_BUILTIN_TUNNEL:-}" ] && [ "$EGRESS_POLICY" != shadow ] && [ "$EGRESS_POLICY" != enforce ]; then
+          echo "warning: EGRESS_BUILTIN_TUNNEL is only read by EGRESS_POLICY=shadow|enforce — ignored" >&2
+        fi
         # EGRESS_ENDPOINTS: user-defined credentialed endpoints (README
         # "User-defined endpoints"), served by the sealed modes' proxy as the
         # model APIs are — the credential stays on the host. Checked here,
@@ -741,6 +756,7 @@
         _EGRESS_ALLOWLIST_FILE=""
         _EGRESS_PORTFILE=""
         _EGRESS_PROXY_CFG=""
+        _EGRESS_CLOSED_HOSTS="[]"
         _EGRESS_RULES=""
         _CONTRACT_EXTRA=""
         # Colour for the session contract: only on a terminal, and never with
@@ -1288,6 +1304,10 @@
 EOF
             chmod 600 "$_EGRESS_PROXY_CFG"
             # END egress-proxy-config
+            # The hosts whose tunnel is closed, for the exit summary: a refused
+            # CONNECT there is the closed tunnel doing its job, not a host the
+            # allowlist lacks.
+            _EGRESS_CLOSED_HOSTS="$(${pkgs.jq}/bin/jq -c '[.endpoints[] | select(.tunnel == "closed") | .upstream | sub("^https?://"; "") | sub("[:/].*$"; "")] | unique' "$_EGRESS_PROXY_CFG")"
             EGRESS_UNIT="$_EGRESS_UNIT_NAME"
             _EGRESS_SETENV=()
             ${egressProxySetenv}
@@ -1519,6 +1539,15 @@ EOF
             echo "NO_PROXY=${lib.head (lib.splitString ":" egressGuestAddr)},localhost,127.0.0.1" >> "$INSTANCE_ENV"
             echo "no_proxy=${lib.head (lib.splitString ":" egressGuestAddr)},localhost,127.0.0.1" >> "$INSTANCE_ENV"
             ${egressGuestEnv}
+            ${lib.optionalString (agentName == "claude") ''
+            # api.anthropic.com's tunnel is closed by default (egressEndpoints):
+            # Claude Code then sends only the model API through the endpoint,
+            # and with its nonessential traffic off it tries the direct calls
+            # far less (microvm-policy#14). EXTRA_ENV, written below, can set
+            # it otherwise.
+            if [ "''${EGRESS_BUILTIN_TUNNEL:-closed}" = closed ]; then
+              echo "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" >> "$INSTANCE_ENV"
+            fi''}
             # EGRESS_ENDPOINTS: each endpoint's URL on the proxy, and for those
             # with git: true, a git config that sends the forge's URLs there —
             # https, ssh:// and scp-like alike — so no repository needs
@@ -1995,6 +2024,17 @@ EOF
             else
               _row "credentials" "" "no API keys (OAuth passes through the proxy)"
             fi
+            # The built-in endpoints' tunnels (egressEndpoints.tunnel,
+            # EGRESS_BUILTIN_TUNNEL): closed keeps a token of the guest's own
+            # on the endpoint's paths and budget.
+            while IFS=$'\t' read -r _h _t; do
+              if [ "$_t" = closed ]; then
+                _cont "$_h: tunnel closed — the guest's own token reaches only the endpoint's paths"
+              else
+                _hint "$_h: tunnel open — a token of the guest's own reaches every path (EGRESS_BUILTIN_TUNNEL=closed)"
+              fi
+            done < <(${pkgs.jq}/bin/jq -r --argjson builtin ${lib.escapeShellArg (builtins.toJSON (map (ep: ep.prefix) flavorEndpoints))} \
+              '.endpoints[] | select(.prefix as $p | $builtin | index($p)) | [(.upstream | sub("^https://"; "")), .tunnel] | @tsv' "$_EGRESS_PROXY_CFG")
             if [ -n "''${API_BUDGET_REQUESTS:-}''${API_BUDGET_TOKENS:-}" ]; then
               _BUDGET_DESC=""
               [ -n "''${API_BUDGET_REQUESTS:-}" ] && _BUDGET_DESC="$API_BUDGET_REQUESTS requests"
@@ -2116,7 +2156,8 @@ EOF
             --argjson deny "$(_words "$_DENY_WORDS")" \
             --arg allowlist "$_EGRESS_ALLOWLIST_FILE" --arg allowlistSha256 "$_ALLOW_SHA" --arg auditLog "$EGRESS_AUDIT" \
             --arg usageFile "$EGRESS_USAGE" --arg budgetRequests "''${API_BUDGET_REQUESTS:-}" --arg budgetTokens "''${API_BUDGET_TOKENS:-}" \
-            --argjson endpoints ${lib.escapeShellArg (builtins.toJSON (map (ep: { name = lib.removePrefix "/" ep.prefix; inherit (ep) prefix upstream allowedPaths; usage = ep.usage or null; tunnel = "open"; builtin = true; }) flavorEndpoints))} \
+            --argjson endpoints ${lib.escapeShellArg (builtins.toJSON (map (ep: { name = lib.removePrefix "/" ep.prefix; inherit (ep) prefix upstream allowedPaths; usage = ep.usage or null; inherit (ep) tunnel; builtin = true; }) flavorEndpoints))} \
+            --arg builtinTunnel "''${EGRESS_BUILTIN_TUNNEL:-}" \
             --argjson userEndpoints "$(${pkgs.jq}/bin/jq -c 'map({name, prefix: ("/" + .name), upstream, allowedPaths: .rules, usage: null, tunnel, builtin: false, credential, git})' <<< "$_EGRESS_USER_EPS")" \
             --argjson keys "$(_words "$_CONTRACT_KEYS")" --argjson extraEnv "$(_words "$_CONTRACT_EXTRA")" \
             --arg direnv "''${DIRENV_ALLOW:-0}" \
@@ -2132,7 +2173,7 @@ EOF
                        usageFile: (if $usageFile == "" then null else $usageFile end),
                        apiBudget: (if $budgetRequests == "" and $budgetTokens == "" then null
                                    else {maxRequests: ($budgetRequests | tonumber? // null), maxTokens: ($budgetTokens | tonumber? // null)} end),
-                       endpoints: (if ($policy == "shadow" or $policy == "enforce") then $endpoints + $userEndpoints else [] end)},
+                       endpoints: (if ($policy == "shadow" or $policy == "enforce") then ($endpoints | map(if $builtinTunnel != "" then .tunnel = $builtinTunnel else . end)) + $userEndpoints else [] end)},
               env: {apiKeys: $keys, extraEnv: $extraEnv, devShellFromHost: ($direnv == "1")},
               ended: null}')"
           # Evidence the launch cannot give is a launch that should not run.
@@ -2347,8 +2388,15 @@ EOF
             _over_s=""
             if [ "$_over" -gt 0 ]; then _over_s=", $_over over budget"; fi
             if [ "$_hostlocal" -gt 0 ]; then _over_s="$_over_s, $_hostlocal to the host's own addresses (refused)"; fi
+            # Of the denied (would-deny in shadow), those to a closed tunnel's
+            # host: Claude Code's direct calls to api.anthropic.com, expected.
+            _closed=$(${pkgs.jq}/bin/jq -s --argjson h "$_EGRESS_CLOSED_HOSTS" \
+              '[.[] | select((.decision == "deny" or .decision == "would_deny") and .kind != "api" and ((.host // "") as $x | $h | index($x)))] | length' \
+              "$EGRESS_AUDIT" 2>/dev/null) || _closed=0
+            _closed_s=""
+            if [ "$_closed" -gt 0 ]; then _closed_s=" ($_closed to a closed endpoint tunnel, expected)"; fi
             echo
-            echo "egress ($EGRESS_POLICY): $_allow allowed, $_deny denied, $_would would-deny$_over_s"
+            echo "egress ($EGRESS_POLICY): $_allow allowed, $_deny denied, $_would would-deny$_closed_s$_over_s"
             # What the model API cost, per endpoint that saw any traffic.
             if [ -f "$EGRESS_USAGE" ]; then
               ${pkgs.jq}/bin/jq -r '.endpoints[] | select(.requests > 0 or .refused > 0)

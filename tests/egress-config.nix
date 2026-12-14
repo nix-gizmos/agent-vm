@@ -60,13 +60,20 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   else
     bad "config does not name the key env: $(cat cfg.json)"
   fi
-  # microvm-policy#14: Claude Code reaches api.anthropic.com through the
-  # tunnel too, so the built-in model endpoints say "open" outright.
-  if [ "$(jq -c '[.endpoints[].tunnel] | unique' cfg.json)" = '["open"]' ]; then
-    ok "the built-in model endpoints keep their tunnel open"
+  # microvm-policy#14: Claude's endpoint closes api.anthropic.com's tunnel by
+  # default; EGRESS_BUILTIN_TUNNEL=open opens it again.
+  if [ "$(jq -c '[.endpoints[].tunnel] | unique' cfg.json)" = '["closed"]' ]; then
+    ok "the built-in Claude endpoint closes its tunnel by default"
   else
     bad "built-in endpoint tunnel: $(cat cfg.json)"
   fi
+  ( set -euo pipefail; export EGRESS_BUILTIN_TUNNEL=open; . ./region.sh )
+  if [ "$(jq -c '[.endpoints[].tunnel] | unique' cfg.json)" = '["open"]' ]; then
+    ok "EGRESS_BUILTIN_TUNNEL=open opens it"
+  else
+    bad "EGRESS_BUILTIN_TUNNEL=open: $(cat cfg.json)"
+  fi
+  ( set -euo pipefail; export ANTHROPIC_API_KEY=host-held; . ./region.sh )
   if [ "$(stat -c %a cfg.json)" = "600" ]; then
     ok "config file is mode 600"
   else
@@ -181,6 +188,7 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   }
   refused "EGRESS_ENDPOINTS needs EGRESS_POLICY=shadow|enforce" EGRESS_POLICY=alert EGRESS_ENDPOINTS=$PWD/eps.json FORGE_TOKEN=x
   refused "is not a readable file" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/missing.json
+  refused "EGRESS_BUILTIN_TUNNEL must be open or closed" EGRESS_POLICY=enforce EGRESS_BUILTIN_TUNNEL=shut
   echo '[1' > broken.json
   refused "is not valid JSON" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/broken.json
   refused "forge: credential.env FORGE_TOKEN is not set" EGRESS_POLICY=shadow EGRESS_ENDPOINTS=$PWD/eps.json
@@ -216,6 +224,17 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   grep -qx 'EGRESS_ENDPOINT_FORGE_URL=http://10.0.2.100:3128/forge' $L/boot/env && grep -qx 'EGRESS_ENDPOINT_REG_1_URL=http://10.0.2.100:3128/reg-1/api' $L/boot/env \
     && ok "the guest's env has each endpoint's URL" || { bad "no endpoint URLs in the guest env"; cat $L/boot/env >&2; }
   if grep -rq 'forge-secret\|file-held' $L/boot; then bad "a credential value is on the guest share"; else ok "no credential value on the guest share"; fi
+  # microvm-policy#14: the closed tunnel comes with Claude Code's nonessential
+  # traffic off, and the contract says what the tunnel is.
+  grep -qx 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1' $L/boot/env \
+    && ok "a closed tunnel turns Claude Code's nonessential traffic off" || { bad "no CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC in the guest env"; cat $L/boot/env >&2; }
+  sed 's/\x1b\[[0-9;]*m//g' $L/out | grep -qF "api.anthropic.com: tunnel closed — the guest's own token reaches only the endpoint's paths" \
+    && ok "the contract shows api.anthropic.com's tunnel closed" || { bad "no closed-tunnel line in the contract"; cat $L/out >&2; }
+  launch opened WORK_DIR=$TMPDIR/proj EGRESS_POLICY=enforce EGRESS_BUILTIN=0 EGRESS_BUILTIN_TUNNEL=open
+  if grep -q 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' $TMPDIR/opened/boot/env; then bad "nonessential traffic turned off although the tunnel is open"
+  else ok "an open tunnel leaves Claude Code's nonessential traffic alone"; fi
+  sed 's/\x1b\[[0-9;]*m//g' $TMPDIR/opened/out | grep -qF "api.anthropic.com: tunnel open — a token of the guest's own reaches every path" \
+    && ok "the contract shows api.anthropic.com's tunnel open, bypassable" || { bad "no open-tunnel line in the contract"; cat $TMPDIR/opened/out >&2; }
   grep -qx -- '--setenv=FORGE_TOKEN' $L/*-egress.opts && ok "the proxy gets FORGE_TOKEN by name (--setenv)" || { bad "no --setenv=FORGE_TOKEN"; cat $L/*-egress.opts >&2; }
   # The git config the guest installs (modules/base.nix), as git reads it.
   if [ -f $L/boot/gitconfig ]; then

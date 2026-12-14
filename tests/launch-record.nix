@@ -83,7 +83,7 @@ pkgs.runCommand "launch-record" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite p
     '  "auth": {"scheme": "basic", "user": "agent-bot"}, "rules": ["GET /team/app.git/info/refs"], "git": true}]' > $TMPDIR/eps.json
   launch endpoints LAUNCH_RECORD=$R EGRESS_POLICY=enforce EGRESS_BUILTIN=0 EGRESS_ENDPOINTS=$TMPDIR/eps.json FORGE_TOKEN=forge-secret-value
   if [ "$(jq -c '.egress.endpoints | map({name, prefix, upstream, allowedPaths, tunnel, builtin, credential, git})' $R)" = \
-       '[{"name":"anthropic","prefix":"/anthropic","upstream":"https://api.anthropic.com","allowedPaths":["/v1/messages$","/v1/messages/count_tokens$"],"tunnel":"open","builtin":true,"credential":null,"git":null},{"name":"forge","prefix":"/forge","upstream":"https://forgejo.example","allowedPaths":["GET /team/app.git/info/refs"],"tunnel":"closed","builtin":false,"credential":{"env":"FORGE_TOKEN"},"git":true}]' ] \
+       '[{"name":"anthropic","prefix":"/anthropic","upstream":"https://api.anthropic.com","allowedPaths":["/v1/messages$","/v1/messages/count_tokens$"],"tunnel":"closed","builtin":true,"credential":null,"git":null},{"name":"forge","prefix":"/forge","upstream":"https://forgejo.example","allowedPaths":["GET /team/app.git/info/refs"],"tunnel":"closed","builtin":false,"credential":{"env":"FORGE_TOKEN"},"git":true}]' ] \
      && ! grep -q forge-secret-value $R; then
     ok "the record lists EGRESS_ENDPOINTS' endpoints after the built-in one: rules, tunnel, the credential's name and no value"
   else bad "endpoints in the record (rc $(cat $TMPDIR/endpoints/rc)): $(jq -c .egress.endpoints $R 2>/dev/null)"; cat $TMPDIR/endpoints/out >&2; fi
