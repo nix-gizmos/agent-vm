@@ -157,6 +157,7 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   # far as dialing upstream (502), one they do not is refused (403), and the
   # forge's closed tunnel refuses CONNECT to its host though it is allowlisted.
   printf 'github.com\nforgejo.example\n' > allow.txt
+  rm -f port  # the port of the proxy that starts() ran above, gone
   FORGE_TOKEN=forge-secret ${egressProxy}/bin/egress-proxy -config cfg.json > proxy.log 2>&1 &
   pid=$!
   for _ in $(seq 1 50); do [ -s port ] && break; sleep 0.1; done
