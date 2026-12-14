@@ -272,6 +272,17 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
      && sed 's/\x1b\[[0-9;]*m//g' $TMPDIR/allowed/out | grep -qF "api.anthropic.com: tunnel closed — the guest's own token reaches only the endpoint's paths"; then
     ok "a closed tunnel over an allowlisted host is warned about; in enforce the contract shows the built-in tunnel closed"
   else bad "no closed-tunnel warning for forgejo.example"; cat $TMPDIR/allowed/out >&2; fi
+  # The default agent home as a symlink to a directory outside the data dir:
+  # a key file there is in the guest's reach, though not under the data dir.
+  mkdir -p $TMPDIR/proj2 $TMPDIR/home-elsewhere $XDG_DATA_HOME/claude-microvm
+  ln -s $TMPDIR/home-elsewhere "$XDG_DATA_HOME/claude-microvm/proj2-$(echo -n "$TMPDIR/proj2" | sha256sum | cut -c1-12)"
+  cp key.json $TMPDIR/home-elsewhere/key.json
+  jq --arg f "$TMPDIR/home-elsewhere/key.json" '.[1].credential.file = $f' eps.json > inhome.json
+  launch inhome WORK_DIR=$TMPDIR/proj2 EGRESS_POLICY=enforce EGRESS_BUILTIN=0 EGRESS_ENDPOINTS=$PWD/inhome.json FORGE_TOKEN=forge-secret
+  if [ "$(cat $TMPDIR/inhome/rc)" != 0 ] && [ ! -e $TMPDIR/inhome/started ] \
+     && grep -qF "credential.file $TMPDIR/home-elsewhere/key.json is inside the agent home $TMPDIR/home-elsewhere, in the guest's reach" $TMPDIR/inhome/out; then
+    ok "a key file inside the default agent home's symlink target is refused before boot"
+  else bad "a key file inside the resolved agent home was not refused (rc $(cat $TMPDIR/inhome/rc))"; cat $TMPDIR/inhome/out >&2; fi
   # The session contract: one row per endpoint, names never values.
   sed 's/\x1b\[[0-9;]*m//g' $L/out > contract.txt
   if grep -qF 'endpoint    ● forge → https://forgejo.example, credential FORGE_TOKEN (basic agent-bot), tunnel closed in enforce (shadow records it)' contract.txt \

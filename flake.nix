@@ -1133,6 +1133,15 @@
         if [ ! -d "$AGENT_DIR" ]; then
           mkdir -p "$AGENT_DIR"
         fi
+        # EGRESS_ENDPOINTS' key files against the agent home as it resolves,
+        # now that it is chosen: a default home may be a symlink to somewhere
+        # outside the data dir, which the check above does not reach.
+        while IFS= read -r _cf; do
+          case "$(realpath -m "$_cf")/" in "''${AGENT_DIR%/}"/*)
+            echo "error: EGRESS_ENDPOINTS: credential.file $_cf is inside the agent home $AGENT_DIR, in the guest's reach; keep it outside every share" >&2
+            exit 1 ;;
+          esac
+        done < <(${pkgs.jq}/bin/jq -r '.[].credential.file // empty' <<< "$_EGRESS_USER_EPS")
 
         # What this instance is, for anything that lists running VMs: read
         # this rather than parsing the directory name. `units` are the
