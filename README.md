@@ -662,7 +662,7 @@ The VM provides strong isolation from the host:
 - **Filesystem** — only `/work` and the home directory are shared read-write; everything else is VM-local and ephemeral
 - **Nix store** — the host's `/nix/store` is shared as the lowerdir of the guest's store overlay, exported `readonly=on` so the guest cannot write through it
 - **Processes** — completely isolated (separate kernel)
-- **Network** — QEMU user-mode NAT; the VM can reach the internet but can't bind host ports. Unless the netdev is sealed, it **can reach every service on the host's loopback**: slirp maps `10.0.2.2` to the host's `127.0.0.1` (see [Egress policy](#egress-policy)). `EGRESS_POLICY=monitor|alert` records everything the guest talks to from the host side; `EGRESS_POLICY=shadow|enforce` seals the netdev behind a host-side proxy that holds the API keys — see [Egress policy](#egress-policy)
+- **Network** — QEMU user-mode NAT; the VM can reach the internet but can't bind host ports. Unless the mode is `enforce`, it **can reach services on the host's loopback**: directly in the unsealed modes, where slirp maps `10.0.2.2` to the host's `127.0.0.1`, and through the proxy in `shadow` (see [Egress policy](#egress-policy)). `EGRESS_POLICY=monitor|alert` records everything the guest talks to from the host side; `EGRESS_POLICY=shadow|enforce` seals the netdev behind a host-side proxy that holds the API keys — see [Egress policy](#egress-policy)
 
 Every launch prints a **session contract** before boot: project path and mount
 mode, agent home, the [guest share](#per-launch-instance-directory) and what
@@ -814,15 +814,20 @@ The custom certificates are appended to the system CA bundle at boot, before the
 
 By default the VM has unrestricted outbound access (`EGRESS_POLICY=open`).
 
-> **The host's loopback is reachable in `open`, `monitor` and `alert`.**
+> **The host's loopback is reachable unless the mode is `enforce`.**
 > QEMU's user-mode network maps the guest's gateway, `10.0.2.2`, to the
-> host's `127.0.0.1`. So a service that listens only on the host's loopback
-> answers the guest: a dev server, a database, a metrics endpoint, an admin
-> UI without a password. No allowlist applies to that path, and no proxy is
-> in it. Only the sealed modes, `shadow` and `enforce`, close it
+> host's `127.0.0.1`. So in `open`, `monitor` and `alert` a service that
+> listens only on the host's loopback answers the guest directly: a dev
+> server, a database, a metrics endpoint, an admin UI without a password.
+> No allowlist applies to that path. The sealed modes close it
 > (`restrict=on`), and the guest checks the seal at boot (see
-> [Sealed modes](#sealed-modes-shadow-and-enforce)). Use a sealed mode when
-> anything on the host's loopback must stay out of the agent's reach.
+> [Sealed modes](#sealed-modes-shadow-and-enforce)). The proxy is still a
+> way to the host, though: it connects from the host, so
+> `CONNECT 127.0.0.1:<port>` reaches the host's loopback. `shadow` lets
+> every `CONNECT` through and only records `would_deny`; `enforce` refuses
+> it unless the allowlist names that address, or a name that resolves to
+> it. Use `enforce` when anything on the host's loopback must stay out of
+> the agent's reach.
 
 Two observe-only modes record what the guest talks to, without blocking anything:
 
