@@ -49,6 +49,13 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq ]; } ''
   else
     bad "config does not name the key env: $(cat cfg.json)"
   fi
+  # microvm-policy#14: Claude Code reaches api.anthropic.com through the
+  # tunnel too, so the built-in model endpoints say "open" outright.
+  if [ "$(jq -c '[.endpoints[].tunnel] | unique' cfg.json)" = '["open"]' ]; then
+    ok "the built-in model endpoints keep their tunnel open"
+  else
+    bad "built-in endpoint tunnel: $(cat cfg.json)"
+  fi
   if [ "$(stat -c %a cfg.json)" = "600" ]; then
     ok "config file is mode 600"
   else

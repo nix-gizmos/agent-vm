@@ -563,7 +563,7 @@ It is written just before the VM boots and completed when the launch ends:
 | `shares`, `timeout`, `resources` | as in `instance.json`; memory and vCPUs as passed |
 | `egress` | `policy`, `builtinAllowlists`, `deny`; the session `allowlist` (`file`, `sha256`) and `auditLog` (null when `open`/`monitor` have none); the model `endpoints` the proxy serves, with their path grants and `usage` (the token parser, or null) (sealed modes); `usageFile`, and `apiBudget` (`maxRequests`, `maxTokens`; null without `API_BUDGET_*`) |
 | `env` | the names — never the values — of the API keys and `EXTRA_ENV` passed in, and `devShellFromHost` (`DIRENV_ALLOW=1`) |
-| `ended` | `null` until the launch ends; then `at`, `exitStatus` (124 if `VM_TIMEOUT` cut it short), `timedOut`, `egressDecisions` (`allow`/`deny`/`wouldDeny`/`overBudget` counts from the audit log; null outside shadow/enforce), `apiUsage` (per model endpoint: `requests`, `refused`, `tokens` by kind, `unknownUsage`, `budget`, `exhausted` — the proxy's usage file; null outside shadow/enforce), and `egressVerdict` (see below; null outside shadow/enforce) |
+| `ended` | `null` until the launch ends; then `at`, `exitStatus` (124 if `VM_TIMEOUT` cut it short), `timedOut`, `egressDecisions` (`allow`/`deny`/`wouldDeny`/`overBudget`/`hostLocal` counts from the audit log; null outside shadow/enforce), `apiUsage` (per model endpoint: `requests`, `refused`, `tokens` by kind, `unknownUsage`, `budget`, `exhausted` — the proxy's usage file; null outside shadow/enforce), and `egressVerdict` (see below; null outside shadow/enforce) |
 
 A record whose `ended` is still `null` after the launcher has gone is one whose
 launcher was killed. A record already at the path is removed when the launcher
@@ -750,7 +750,7 @@ The VM provides strong isolation from the host:
 - **Filesystem** — only `/work` and the home directory are shared read-write; everything else is VM-local and ephemeral
 - **Nix store** — the host's `/nix/store` is shared as the lowerdir of the guest's store overlay, exported `readonly=on` so the guest cannot write through it
 - **Processes** — completely isolated (separate kernel)
-- **Network** — user-mode NAT: [passt](https://passt.top) in the unsealed modes, QEMU's slirp in the sealed ones; the VM can reach the internet but can't bind host ports. Its gateway, `10.0.2.2`, is not the host: a service on the host's loopback is out of its reach, unless `HOST_LOOPBACK=1` opens that path again, or a sealed mode's proxy connects there from the host: `shadow` lets every `CONNECT` through, and `enforce` does when its allowlist names that address or a name that resolves to it (see [Egress policy](#egress-policy)). `EGRESS_POLICY=monitor|alert` records everything the guest talks to from the host side; `EGRESS_POLICY=shadow|enforce` seals the netdev behind a host-side proxy that holds the API keys — see [Egress policy](#egress-policy)
+- **Network** — user-mode NAT: [passt](https://passt.top) in the unsealed modes, QEMU's slirp in the sealed ones; the VM can reach the internet but can't bind host ports. Its gateway, `10.0.2.2`, is not the host: a service on the host's loopback is out of its reach, unless `HOST_LOOPBACK=1` opens that path again in the unsealed modes. In the sealed modes neither the network nor the proxy leads there (see [Egress policy](#egress-policy)). `EGRESS_POLICY=monitor|alert` records everything the guest talks to from the host side; `EGRESS_POLICY=shadow|enforce` seals the netdev behind a host-side proxy that holds the API keys — see [Egress policy](#egress-policy)
 
 Every launch prints a **session contract** before boot: project path and mount
 mode, agent home, the [guest share](#per-launch-instance-directory) and what
@@ -905,29 +905,25 @@ The custom certificates are appended to the system CA bundle at boot, before the
 
 By default the VM has unrestricted outbound access (`EGRESS_POLICY=open`).
 
-> **The host's loopback is out of reach unless `HOST_LOOPBACK=1`, or the
-> mode is `shadow`.** User-mode networking usually maps the guest's
-> gateway, `10.0.2.2` (and `fec0::2`), to the host's `127.0.0.1` (and
-> `::1`), so that a service that listens only on the host's loopback — a dev
-> server, a database, a metrics endpoint, an admin UI without a password —
-> answers the guest, outside any allowlist. The unsealed modes (`open`,
-> `monitor`, `alert`) run on [passt](https://passt.top) with that mapping
-> off (`--no-map-gw`), held on the host side where root in the guest cannot
-> undo it; the guest keeps slirp's addresses (`10.0.2.15`, gateway
-> `10.0.2.2`, DNS `10.0.2.3`), and only DNS to `10.0.2.3` still goes to the
-> host's resolver, wherever it listens. `HOST_LOOPBACK=1` turns the mapping
-> back on, for a registry cache or a model server on the host's loopback
-> (see [Registry mirrors](#registry-mirrors)). Services the host offers on
-> other addresses (`0.0.0.0`, its LAN address, `docker0`) stay reachable,
-> as from any machine on the network. The sealed modes stay on slirp and
-> close it with `restrict=on`, and the guest checks the seal at boot (see
-> [Sealed modes](#sealed-modes-shadow-and-enforce)). The proxy is still a
-> way to the host, though: it connects from the host, so
-> `CONNECT 127.0.0.1:<port>` reaches the host's loopback. `shadow` lets
-> every `CONNECT` through and only records `would_deny`; `enforce` refuses
-> it unless the allowlist names that address, or a name that resolves to
-> it. Use `enforce` when anything on the host's loopback must stay out of
-> the agent's reach.
+> **The host's loopback is out of reach unless `HOST_LOOPBACK=1`.**
+> User-mode networking usually maps the guest's gateway, `10.0.2.2` (and
+> `fec0::2`), to the host's `127.0.0.1` (and `::1`), so that a service that
+> listens only on the host's loopback — a dev server, a database, a metrics
+> endpoint, an admin UI without a password — answers the guest, outside any
+> allowlist. The unsealed modes (`open`, `monitor`, `alert`) run on
+> [passt](https://passt.top) with that mapping off (`--no-map-gw`), held on
+> the host side where root in the guest cannot undo it; the guest keeps
+> slirp's addresses (`10.0.2.15`, gateway `10.0.2.2`, DNS `10.0.2.3`), and
+> only DNS to `10.0.2.3` still goes to the host's resolver, wherever it
+> listens. `HOST_LOOPBACK=1` turns the mapping back on, for a registry cache
+> or a model server on the host's loopback (see
+> [Registry mirrors](#registry-mirrors)). Services the host offers on other
+> addresses (`0.0.0.0`, its LAN address, `docker0`) stay reachable, as from
+> any machine on the network. The sealed modes stay on slirp and close it
+> with `restrict=on`, and the guest checks the seal at boot (see
+> [Sealed modes](#sealed-modes-shadow-and-enforce)); their proxy, which
+> connects from the host, never connects to the host's own addresses, in
+> either mode (`host_local`).
 
 Two observe-only modes record what the guest talks to, without blocking anything:
 
@@ -1029,7 +1025,8 @@ The guest gets `HTTP(S)_PROXY` pointing at it, and:
   exfiltration channel via its upload endpoints). Claude gets exactly
   `/v1/messages` and `/v1/messages/count_tokens`, not the batches API below
   them, which stores results for later retrieval. `enforce` refuses other
-  paths; `shadow` forwards them and records `would_deny` — except that with
+  paths; `shadow` forwards them without the host's key (so they typically
+  fail upstream, 401) and records `would_deny` — except that with
   `API_BUDGET_TOKENS` set, a path whose spend the proxy cannot read (a
   batch) is refused `over_budget` in both modes (see
   [API budget](#api-budget)). The grant binds the host's key, not every

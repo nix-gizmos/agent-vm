@@ -35,7 +35,7 @@
     # egress-report, and the generic allowlist. This flake keeps only the
     # consumer glue — the launcher and the agent-specific allowlists.
     microvm-policy = {
-      url = "github:nix-gizmos/microvm-policy/v0.7.0";
+      url = "github:nix-gizmos/microvm-policy/v0.8.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -64,6 +64,11 @@
       # usage names the proxy's token parser for the endpoint's responses
       # (only "anthropic" exists): set, the session's tokens are counted, and
       # API_BUDGET_TOKENS can cap them; unset, only requests are.
+      # Their tunnel stays "open" (the proxy's CONNECT to the upstream host is
+      # left to the allowlist): Claude Code also calls api.anthropic.com
+      # through the tunnel (feature flags, telemetry, mcp-proxy), and closing
+      # it breaks Claude until those calls go through the endpoint
+      # (microvm-policy#14).
       egressEndpoints = rec {
         claude = [ { prefix = "/anthropic"; upstream = "https://api.anthropic.com"; keyVar = "ANTHROPIC_API_KEY"; header = "x-api-key"; baseUrlVar = "ANTHROPIC_BASE_URL"; allowedPaths = [ "/v1/messages$" "/v1/messages/count_tokens$" ]; usage = "anthropic"; } ];
         gemini = [ { prefix = "/gemini"; upstream = "https://generativelanguage.googleapis.com"; keyVar = "GEMINI_API_KEY"; header = "x-goog-api-key"; baseUrlVar = "GOOGLE_GEMINI_BASE_URL"; allowedPaths = [ "/v1beta/models" "/v1/models" ]; } ];
@@ -148,7 +153,7 @@
             if [ -n "$_EGRESS_BUDGET_REQUESTS$_EGRESS_EP_TOKENS" ]; then
               _EGRESS_EP_BUDGET=",\"budget\":{\"maxRequests\":''${_EGRESS_BUDGET_REQUESTS:-0},\"maxTokens\":''${_EGRESS_EP_TOKENS:-0}}"
             fi
-            _EGRESS_EPS="$_EGRESS_EPS,{\"prefix\":\"${ep.prefix}\",\"upstream\":\"${ep.upstream}\",\"keyEnv\":\"$_EGRESS_EP_KEYENV\",\"header\":\"${ep.header}\",\"allowedPaths\":${lib.replaceStrings [ "\"" ] [ "\\\"" ] (builtins.toJSON ep.allowedPaths)}${lib.optionalString (ep ? usage) ",\\\"usage\\\":\\\"${ep.usage}\\\""}$_EGRESS_EP_BUDGET}"'') flavorEndpoints;
+            _EGRESS_EPS="$_EGRESS_EPS,{\"prefix\":\"${ep.prefix}\",\"upstream\":\"${ep.upstream}\",\"keyEnv\":\"$_EGRESS_EP_KEYENV\",\"header\":\"${ep.header}\",\"allowedPaths\":${lib.replaceStrings [ "\"" ] [ "\\\"" ] (builtins.toJSON ep.allowedPaths)},\"tunnel\":\"open\"${lib.optionalString (ep ? usage) ",\\\"usage\\\":\\\"${ep.usage}\\\""}$_EGRESS_EP_BUDGET}"'') flavorEndpoints;
           # The endpoints whose tokens the proxy can count.
           egressMetered = lib.filter (ep: ep ? usage) flavorEndpoints;
           egressProxySetenv = lib.concatMapStringsSep "\n" (ep: ''
@@ -2209,8 +2214,11 @@ EOF
             _deny=$(grep -c '"decision":"deny"' "$EGRESS_AUDIT" 2>/dev/null) || _deny=0
             _would=$(grep -c '"decision":"would_deny"' "$EGRESS_AUDIT" 2>/dev/null) || _would=0
             _over=$(grep -c '"decision":"over_budget"' "$EGRESS_AUDIT" 2>/dev/null) || _over=0
+            # microvm-policy v0.8.0+: the host's own addresses, refused in both modes.
+            _hostlocal=$(grep -c '"decision":"host_local"' "$EGRESS_AUDIT" 2>/dev/null) || _hostlocal=0
             _over_s=""
             if [ "$_over" -gt 0 ]; then _over_s=", $_over over budget"; fi
+            if [ "$_hostlocal" -gt 0 ]; then _over_s="$_over_s, $_hostlocal to the host's own addresses (refused)"; fi
             echo
             echo "egress ($EGRESS_POLICY): $_allow allowed, $_deny denied, $_would would-deny$_over_s"
             # What the model API cost, per endpoint that saw any traffic.
@@ -2269,11 +2277,11 @@ EOF
             --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson status "$_VM_RC" \
             --argjson timedOut "$([ -e "$INSTANCE_DIR/timed-out" ] && echo true || echo false)" \
             --argjson allowed "''${_allow:-null}" --argjson denied "''${_deny:-null}" --argjson wouldDeny "''${_would:-null}" \
-            --argjson overBudget "''${_over:-null}" \
+            --argjson overBudget "''${_over:-null}" --argjson hostLocal "''${_hostlocal:-null}" \
             --rawfile apiUsage "$(if [ -n "$EGRESS_USAGE" ] && [ -f "$EGRESS_USAGE" ]; then echo "$EGRESS_USAGE"; else echo /dev/null; fi)" \
             --arg verdictOutcome "''${_VERDICT_OUTCOME:-}" --rawfile verdict "''${_VERDICT_FILE:-/dev/null}" \
             '.ended = {at: $at, exitStatus: $status, timedOut: $timedOut,
-                       egressDecisions: (if $allowed == null then null else {allow: $allowed, deny: $denied, wouldDeny: $wouldDeny, overBudget: $overBudget} end),
+                       egressDecisions: (if $allowed == null then null else {allow: $allowed, deny: $denied, wouldDeny: $wouldDeny, overBudget: $overBudget, hostLocal: $hostLocal} end),
                        apiUsage: (($apiUsage | fromjson? | .endpoints) // null),
                        egressVerdict: (if $verdictOutcome == "" then null
                                        else ($verdict | split("\n")) as $l
