@@ -439,6 +439,7 @@ project and writable from each guest:
 | `/run/microvm/env` | the values the launcher passes in — API keys, `EXTRA_ENV`, `ENABLE_CRI`, the egress settings — sourced by the agent's shell and read as data by the guest's services |
 | `/run/microvm/ca-certs/` | `EXTRA_CA_CERTS` |
 | `/run/microvm/nix-db.sqlite` | the snapshot of the host's Nix database the guest imports at boot |
+| `/run/microvm/gitconfig` | `EGRESS_ENDPOINTS` with `git: true`: the URL rewrites, installed to `/run/microvm-gitconfig`, which `/etc/gitconfig` includes |
 
 Its virtiofsd runs with `--readonly`, so nothing in the guest — root included —
 can change these files, and two VMs on the same project each see only their
@@ -561,7 +562,7 @@ It is written just before the VM boots and completed when the launch ends:
 | `workspace` | `dir`, `mode` (`passthrough`/`ephemeral`), `guard` |
 | `agentHome` | `dir`, `mode` (`persistent`/`ephemeral`) |
 | `shares`, `timeout`, `resources` | as in `instance.json`; memory and vCPUs as passed |
-| `egress` | `policy`, `builtinAllowlists`, `deny`; the session `allowlist` (`file`, `sha256`) and `auditLog` (null when `open`/`monitor` have none); the model `endpoints` the proxy serves, with their path grants and `usage` (the token parser, or null) (sealed modes); `usageFile`, and `apiBudget` (`maxRequests`, `maxTokens`; null without `API_BUDGET_*`) |
+| `egress` | `policy`, `builtinAllowlists`, `deny`; the session `allowlist` (`file`, `sha256`) and `auditLog` (null when `open`/`monitor` have none); the `endpoints` the proxy serves (sealed modes): the model endpoints (`builtin: true`) with their path grants and `usage` (the token parser, or null), then those of `EGRESS_ENDPOINTS` with their rules as `allowedPaths`, `credential` (the variable's name or the key file, never a value), `tunnel` and `git`; `usageFile`, and `apiBudget` (`maxRequests`, `maxTokens`; null without `API_BUDGET_*`) |
 | `env` | the names — never the values — of the API keys and `EXTRA_ENV` passed in, and `devShellFromHost` (`DIRENV_ALLOW=1`) |
 | `ended` | `null` until the launch ends; then `at`, `exitStatus` (124 if `VM_TIMEOUT` cut it short), `timedOut`, `egressDecisions` (`allow`/`deny`/`wouldDeny`/`overBudget`/`hostLocal` counts from the audit log; null outside shadow/enforce), `apiUsage` (per model endpoint: `requests`, `refused`, `tokens` by kind, `unknownUsage`, `budget`, `exhausted` — the proxy's usage file; null outside shadow/enforce), and `egressVerdict` (see below; null outside shadow/enforce) |
 
@@ -1067,6 +1068,62 @@ host's own proxy environment. Claude Code's WebSearch and WebFetch tools
 execute server-side on Anthropic's infrastructure, so they appear here only as
 traffic to `api.anthropic.com`.
 
+#### User-defined endpoints: `EGRESS_ENDPOINTS`
+
+The proxy can hold other credentials the way it holds the model API keys: a
+forge token, a registry's, an internal API's. `EGRESS_ENDPOINTS=<file>` names
+a JSON list of endpoints. Each credential stays on the host; the guest reaches
+the endpoint at `EGRESS_ENDPOINT_<NAME>_URL`
+(`http://10.0.2.100:3128/<name>`, the name upper-cased, `-` as `_`), and the
+proxy adds the credential upstream. Sealed modes only: outside `shadow` and
+`enforce` the launch is refused.
+
+```json
+[ { "name": "forge",
+    "upstream": "https://forgejo.example",
+    "credential": { "env": "FORGE_TOKEN" },
+    "auth": { "scheme": "basic", "user": "agent-bot" },
+    "rules": [ "GET /team/app.git/info/refs",
+               "POST /team/app.git/git-upload-pack$",
+               "POST /team/app.git/git-receive-pack$" ],
+    "git": true } ]
+```
+
+| field | |
+|---|---|
+| `name` | `[a-z][a-z0-9-]*`, unique, not `anthropic`, `gemini` or `openai`; the endpoint is `/<name>` on the proxy |
+| `upstream` | `https://<host>[:<port>][/<base path>]`, no trailing slash. A base path is part of the guest's URL, and the rules are relative to it |
+| `credential` | `{"env": "NAME"}`, a variable in the launcher's environment, passed to the proxy by name; or `{"file": "/abs/path"}`, a key file (`{"value": …, "expires_at": …}`) the proxy re-reads on every request, so a refresher can rotate it. Required |
+| `auth` | how the credential goes in `Authorization`: `{"scheme": "bearer"}` (the default), `{"scheme": "basic", "user": …}` (git over HTTPS: `x-access-token` on GitHub, the account name on Forgejo), `{"scheme": "token"}` (the Gitea/Forgejo API) |
+| `header` | instead of `auth`: a header of its own that carries the credential as it is, e.g. `private-token` |
+| `rules` | what the endpoint admits, in microvm-policy's [rule syntax](https://github.com/nix-gizmos/microvm-policy#endpoint-rules-allowedpaths): `[METHOD ]/path[$]`, `*` for one path segment, matched case-sensitively against the path as sent. Anything else gets 403 |
+| `tunnel` | `closed` (the default) refuses `CONNECT` to the upstream's exact host on every port, allowlisted or not, so no credential of the guest's own can get round the rules. `open` leaves the host to the allowlist, for a host that is needed otherwise too (`github.com` for Nix fetches); the contract shows it as bypassable |
+| `git` | `true` writes a git config for this launch, system-wide in the guest, that sends `https://<host>/`, `ssh://git@<host>/` and `git@<host>:` URLs to the endpoint, so clones and remotes need no change |
+
+The file is checked before boot: types, names, URL forms, rules, and that
+each credential is there on the host (a set variable, a readable file). The
+session contract shows each endpoint (upstream, rules, the credential's name,
+the tunnel), and so does the [launch record](#launch-record). `API_BUDGET_*`
+caps the model endpoints only. In `shadow` the proxy forwards everything, but
+adds an endpoint's credential only where its rules allow.
+
+Rules for git over HTTPS on a forge:
+
+- **Read-only, one repository:** `"GET /team/app.git/info/refs"`,
+  `"POST /team/app.git/git-upload-pack$"`.
+- **Push to one repository:** add `"POST /team/app.git/git-receive-pack$"`
+  (the example above).
+- **An owner's repositories:** `*` for the repository —
+  `"GET /team/*/info/refs"`, `"POST /team/*/git-upload-pack$"`, … — or
+  `/*/*/…` for every repository on the host.
+- **A pull request on Forgejo without the API:** with the push rule,
+  `git push origin HEAD:refs/for/main -o title="…" -o description="…"` opens
+  one (AGit).
+
+The rules decide which repositories, and read or write. Which refs a push may
+update is the forge's to decide: protect the default branch and tags, and use a
+bot account with a token scoped to its repositories.
+
 #### API budget
 
 In the sealed modes the proxy also counts what the session spends on the model
@@ -1237,6 +1294,7 @@ Rebuild with `make claude`.
 | `EGRESS_DENY` | Allowlist domains to remove for `alert`/`shadow`/`enforce`, comma-separated: drops each entry that is a listed domain or below one, after all additions. Cannot narrow a broader entry (warns instead) | (none) |
 | `API_BUDGET_REQUESTS` | Requests the session may send to each model endpoint in `shadow`/`enforce`; past it the proxy refuses them (403). See [API budget](#api-budget) | (none) |
 | `API_BUDGET_TOKENS` | Tokens (input, cache and output together) the session may spend on each model endpoint in `shadow`/`enforce` — Anthropic's API only; refused on gemini and codex. See [API budget](#api-budget) | (none) |
+| `EGRESS_ENDPOINTS` | JSON file of user-defined credentialed endpoints for `shadow`/`enforce` — a forge, a registry, an internal API: the credential stays with the proxy on the host, the guest gets `EGRESS_ENDPOINT_<NAME>_URL`, and `git: true` routes the forge's git URLs there. Refused in the other modes. See [User-defined endpoints](#user-defined-endpoints-egress_endpoints) | (none) |
 | `EGRESS_KEEP_PCAP` | Set to keep the raw capture after the summary is written; by default it is deleted and only the report persists | (unset) |
 | `EGRESS_PCAP_MAXLEN` | Captured bytes per packet in `monitor`/`alert` | `4096` |
 | `EXTRA_ENV` | Extra environment variables to forward into the VM, comma-separated. `FOO=bar` assigns a literal value; a bare `FOO` forwards `$FOO` from the host environment (keeps secrets off the command line). | (none) |
