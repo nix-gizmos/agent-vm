@@ -57,12 +57,17 @@ let
     esac
     dump=()
     [ -n "$pcap" ] && dump=(-object "filter-dump,id=egress-dump,netdev=usernet,file=$pcap,maxlen=4096")
-    timeout 600 ${qemu}/bin/qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 256 \
+    # Generous: on a CI runner without KVM the test VM is emulated and this
+    # guest is emulated inside it, around fifteen times slower than nested
+    # emulation under KVM (minutes per boot, where it takes half a minute).
+    _t0=$(date +%s)
+    timeout 1500 ${qemu}/bin/qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 256 \
       -nographic -no-reboot -nodefaults -serial stdio \
       -sandbox on,obsolete=deny,resourcecontrol=deny \
       -kernel ${guest}/bzImage -initrd ${guest}/initrd \
       -append "console=ttyS0 quiet probe=$probes" \
       -netdev "$netdev" -device virtio-net-pci,netdev=usernet ''${dump[@]+"''${dump[@]}"} 2>&1 | tr -d '\r'
+    echo "== guest ran $(( $(date +%s) - _t0 ))s"
     if [ -n "$passt_pid" ]; then
       for _ in $(seq 1 50); do kill -0 $passt_pid 2>/dev/null || break; sleep 0.1; done
       if kill -0 $passt_pid 2>/dev/null; then echo "== passt still running"; kill $passt_pid; else echo "== passt ended"; fi
@@ -71,6 +76,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "passt-host-loopback";
+  # Four guest boots inside the test VM; see probe-run's timeout.
+  globalTimeout = 7200;
 
   nodes.host = { nodes, ... }: {
     virtualisation.memorySize = 1536;
