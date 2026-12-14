@@ -750,7 +750,7 @@ The VM provides strong isolation from the host:
 - **Filesystem** — only `/work` and the home directory are shared read-write; everything else is VM-local and ephemeral
 - **Nix store** — the host's `/nix/store` is shared as the lowerdir of the guest's store overlay, exported `readonly=on` so the guest cannot write through it
 - **Processes** — completely isolated (separate kernel)
-- **Network** — user-mode NAT: [passt](https://passt.top) in the unsealed modes, QEMU's slirp in the sealed ones; the VM can reach the internet but can't bind host ports. Its gateway, `10.0.2.2`, is not the host: a service on the host's loopback is out of its reach, unless `HOST_LOOPBACK=1` opens that path again, or the mode is `shadow`, whose proxy connects from the host (see [Egress policy](#egress-policy)). `EGRESS_POLICY=monitor|alert` records everything the guest talks to from the host side; `EGRESS_POLICY=shadow|enforce` seals the netdev behind a host-side proxy that holds the API keys — see [Egress policy](#egress-policy)
+- **Network** — user-mode NAT: [passt](https://passt.top) in the unsealed modes, QEMU's slirp in the sealed ones; the VM can reach the internet but can't bind host ports. Its gateway, `10.0.2.2`, is not the host: a service on the host's loopback is out of its reach, unless `HOST_LOOPBACK=1` opens that path again, or a sealed mode's proxy connects there from the host: `shadow` lets every `CONNECT` through, and `enforce` does when its allowlist names that address or a name that resolves to it (see [Egress policy](#egress-policy)). `EGRESS_POLICY=monitor|alert` records everything the guest talks to from the host side; `EGRESS_POLICY=shadow|enforce` seals the netdev behind a host-side proxy that holds the API keys — see [Egress policy](#egress-policy)
 
 Every launch prints a **session contract** before boot: project path and mount
 mode, agent home, the [guest share](#per-launch-instance-directory) and what
@@ -1515,8 +1515,9 @@ kubectl get --raw /api 2>/dev/null || echo "no API server — use crictl for CRI
 `REGISTRY_MIRRORS` points the runtimes at mirrors — typically pull-through
 caches on the host. A cache that listens on the host's loopback is reached
 through the gateway at `10.0.2.2`, which leads there only with
-`HOST_LOOPBACK=1` (see [Egress policy](#egress-policy)); one that listens
-on the host's LAN address is reached there without it:
+`HOST_LOOPBACK=1` (see [Egress policy](#egress-policy)). One that listens
+on the host's LAN address needs that address in the mirror URL instead of
+`10.0.2.2`, and no setting:
 
 ```sh
 HOST_LOOPBACK=1 REGISTRY_MIRRORS="docker.io=http://10.0.2.2:5101,ghcr.io=http://10.0.2.2:5102" \

@@ -106,7 +106,9 @@ pkgs.runCommand "net-backend" { nativeBuildInputs = [ pkgs.sqlite pkgs.jq ]; } '
     else bad "$mode: netdev [$nd], net unit $(jq -r .units.net $J)"; fi
     grep -q "HOST_LOOPBACK=1 is ignored under EGRESS_POLICY=$mode" $L/out \
       && ok "$mode: HOST_LOOPBACK=1 is ignored, and it says so" || bad "$mode: no word on HOST_LOOPBACK"
-    grep -q "loopback" <(grep -v HOST_LOOPBACK $L/out) && bad "$mode: a loopback row in a sealed contract" || true
+    if sed 's/\x1b\[[0-9;]*m//g' $L/out | grep -qE '^  loopback +'; then
+      bad "$mode: a loopback row in a sealed contract"
+    fi
   done
 
   [ "$fail" -eq 0 ] || exit 1
