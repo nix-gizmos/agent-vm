@@ -514,6 +514,12 @@
             echo "error: EGRESS_ENDPOINTS=$EGRESS_ENDPOINTS is not valid JSON: $_EGRESS_EP_CHECK" >&2
             exit 1
           fi
+          # jq reads an empty or blank file as no document at all, and says
+          # nothing; [] is the way to name no endpoints.
+          if [ -z "$_EGRESS_EP_CHECK" ]; then
+            echo "error: EGRESS_ENDPOINTS=$EGRESS_ENDPOINTS holds no JSON document (an empty list is [])" >&2
+            exit 1
+          fi
           if [ "$(${pkgs.jq}/bin/jq -r 'has("errors")' <<< "$_EGRESS_EP_CHECK")" = true ]; then
             echo "error: EGRESS_ENDPOINTS=$EGRESS_ENDPOINTS:" >&2
             ${pkgs.jq}/bin/jq -r '.errors[] | "       " + .' <<< "$_EGRESS_EP_CHECK" >&2
@@ -688,6 +694,27 @@
           done
           _SHARE_HOST+=("$_h")
         done
+        # EGRESS_ENDPOINTS' key files stay on the host: one inside a share is
+        # in the guest's reach, read-only or not — the work share, an agent
+        # home (the data dir holds them all, or AGENT_HOME), an extra share,
+        # the runtime roots the instance shares live in. Resolved, as above.
+        while IFS= read -r _cf; do
+          _c="$(realpath -m "$_cf")"
+          _where=""
+          case "$_c/" in "$_W"/*) _where="inside WORK_DIR=$WORK" ;; esac
+          case "$_c/" in "$_DATA_DIR"/*) _where="inside $_DATA_DIR, where the agent homes are" ;; esac
+          if [ -n "''${AGENT_HOME:-}" ]; then
+            case "$_c/" in "$(realpath -m "$AGENT_HOME")"/*) _where="inside AGENT_HOME=$AGENT_HOME" ;; esac
+          fi
+          for _h in "''${_SHARE_HOST[@]}"; do
+            case "$_c/" in "''${_h%/}"/*) _where="inside the share $_h" ;; esac
+          done
+          if [ -z "$_where" ]; then _where="$(_runtime_overlap "$_c")"; _where="''${_where#is }"; fi
+          if [ -n "$_where" ]; then
+            echo "error: EGRESS_ENDPOINTS: credential.file $_cf is $_where, in the guest's reach; keep it outside every share" >&2
+            exit 1
+          fi
+        done < <(${pkgs.jq}/bin/jq -r '.[].credential.file // empty' <<< "$_EGRESS_USER_EPS")
         # virtiofsd's --cache policy for the /work share; the agent-home share
         # keeps the default. See README "Work share caching".
         WORK_CACHE="''${WORK_CACHE:-auto}"
@@ -1253,7 +1280,7 @@
                     { sub(/#.*/, ""); gsub(/[ \t\r]/, ""); sub(/:[0-9]+$/, ""); sub(/^\*\./, "") }
                     $0 != "" && (h == $0 || substr(h, length(h) - length($0)) == "." $0) { f = 1; exit }
                     END { exit !f }' "$_EGRESS_ALLOWLIST_FILE"; then
-                  echo "warning: EGRESS_ENDPOINTS: $_n: tunnel closed refuses every other connection to $_h, which the allowlist grants (Nix fetches, git over ssh, …); \"tunnel\": \"open\" keeps them, bypassable" >&2
+                  echo "warning: EGRESS_ENDPOINTS: $_n: tunnel closed refuses every other connection to $_h (in enforce; shadow records them), which the allowlist grants (Nix fetches, git over ssh, …); \"tunnel\": \"open\" keeps them, bypassable" >&2
                 fi
               done < <(${pkgs.jq}/bin/jq -r '.[] | select(.tunnel == "closed") | [.name, .host] | @tsv' <<< "$_EGRESS_USER_EPS")
             fi
@@ -2026,9 +2053,12 @@ EOF
             fi
             # The built-in endpoints' tunnels (egressEndpoints.tunnel,
             # EGRESS_BUILTIN_TUNNEL): closed keeps a token of the guest's own
-            # on the endpoint's paths and budget.
+            # on the endpoint's paths and budget — in enforce. Shadow refuses
+            # nothing: it records the tunnel as would_deny and lets it through.
             while IFS=$'\t' read -r _h _t; do
-              if [ "$_t" = closed ]; then
+              if [ "$_t" = closed ] && [ "$EGRESS_POLICY" = shadow ]; then
+                _hint "$_h: tunnel closed in enforce only — shadow records it (would_deny) and lets a token of the guest's own through"
+              elif [ "$_t" = closed ]; then
                 _cont "$_h: tunnel closed — the guest's own token reaches only the endpoint's paths"
               else
                 _hint "$_h: tunnel open — a token of the guest's own reaches every path (EGRESS_BUILTIN_TUNNEL=closed)"
@@ -2052,7 +2082,9 @@ EOF
             # key file, never its value. An open tunnel is the endpoint's way
             # round: a credential of the guest's own reaches every path.
             while IFS=$'\t' read -r _n _up _nr _rules _cred _tun _var _git; do
-              if [ "$_tun" = closed ]; then
+              if [ "$_tun" = closed ] && [ "$EGRESS_POLICY" = shadow ]; then
+                _row endpoint ok "$_n → $_up, credential $_cred, tunnel closed in enforce (shadow records it)"
+              elif [ "$_tun" = closed ]; then
                 _row endpoint ok "$_n → $_up, credential $_cred, tunnel closed"
               else
                 _row endpoint warn "$_n → $_up, credential $_cred, tunnel open (bypassable)"
@@ -2065,7 +2097,7 @@ EOF
                   + " (" + (if .header == "authorization" then .authScheme + (if .authUser then " " + .authUser else "" end) else .header end) + ")"),
                 .tunnel, .var, (if .git then "\(.upstream)/, ssh://git@\(.host)/, git@\(.host): go through it" else "" end)] | join("\t")' <<< "$_EGRESS_USER_EPS")
             if [ "$EGRESS_POLICY" = shadow ] && [ "$_EGRESS_USER_EPS" != "[]" ]; then
-              _cont "shadow forwards every request, but adds an endpoint's credential only where its rules allow"
+              _cont "shadow forwards every request, a closed tunnel's too, but adds an endpoint's credential only where its rules allow"
             fi ;;
           *)
             if [ -n "$_CONTRACT_KEYS" ]; then
@@ -2394,7 +2426,11 @@ EOF
               '[.[] | select((.decision == "deny" or .decision == "would_deny") and .kind != "api" and ((.host // "") as $x | $h | index($x)))] | length' \
               "$EGRESS_AUDIT" 2>/dev/null) || _closed=0
             _closed_s=""
-            if [ "$_closed" -gt 0 ]; then _closed_s=" ($_closed to a closed endpoint tunnel, expected)"; fi
+            if [ "$_closed" -gt 0 ] && [ "$EGRESS_POLICY" = shadow ]; then
+              _closed_s=" ($_closed to a closed endpoint tunnel, which enforce would refuse)"
+            elif [ "$_closed" -gt 0 ]; then
+              _closed_s=" ($_closed to a closed endpoint tunnel, expected)"
+            fi
             echo
             echo "egress ($EGRESS_POLICY): $_allow allowed, $_deny denied, $_would would-deny$_closed_s$_over_s"
             # What the model API cost, per endpoint that saw any traffic.

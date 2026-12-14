@@ -192,6 +192,13 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   refused "EGRESS_BUILTIN_TUNNEL must be open or closed" EGRESS_POLICY=enforce EGRESS_BUILTIN_TUNNEL=shut
   echo '[1' > broken.json
   refused "is not valid JSON" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/broken.json
+  : > empty.json; printf ' \n\t\n' > blank.json
+  refused "holds no JSON document (an empty list is [])" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/empty.json
+  refused "holds no JSON document (an empty list is [])" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/blank.json
+  # A key file the guest could read through a share is no credential kept back.
+  cp key.json w/key.json
+  jq --arg f "$PWD/w/key.json" '.[1].credential.file = $f' eps.json > inwork.json
+  refused "credential.file $PWD/w/key.json is inside WORK_DIR=$PWD/w, in the guest's reach" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/inwork.json FORGE_TOKEN=x
   refused "forge: credential.env FORGE_TOKEN is not set" EGRESS_POLICY=shadow EGRESS_ENDPOINTS=$PWD/eps.json
   jq '.[1].credential.file = "/nonexistent/key.json"' eps.json > nokey.json
   refused "reg-1: credential.file /nonexistent/key.json is not a readable file" EGRESS_POLICY=enforce EGRESS_ENDPOINTS=$PWD/nokey.json FORGE_TOKEN=x
@@ -229,8 +236,9 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   # traffic off, and the contract says what the tunnel is.
   grep -qx 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1' $L/boot/env \
     && ok "a closed tunnel turns Claude Code's nonessential traffic off" || { bad "no CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC in the guest env"; cat $L/boot/env >&2; }
-  sed 's/\x1b\[[0-9;]*m//g' $L/out | grep -qF "api.anthropic.com: tunnel closed — the guest's own token reaches only the endpoint's paths" \
-    && ok "the contract shows api.anthropic.com's tunnel closed" || { bad "no closed-tunnel line in the contract"; cat $L/out >&2; }
+  # This launch is shadow: the tunnel is closed in enforce only, and it says so.
+  sed 's/\x1b\[[0-9;]*m//g' $L/out | grep -qF "api.anthropic.com: tunnel closed in enforce only — shadow records it (would_deny)" \
+    && ok "in shadow the contract says the tunnel is closed in enforce only" || { bad "no shadow closed-tunnel line in the contract"; cat $L/out >&2; }
   launch opened WORK_DIR=$TMPDIR/proj EGRESS_POLICY=enforce EGRESS_BUILTIN=0 EGRESS_BUILTIN_TUNNEL=open
   if grep -q 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' $TMPDIR/opened/boot/env; then bad "nonessential traffic turned off although the tunnel is open"
   else ok "an open tunnel leaves Claude Code's nonessential traffic alone"; fi
@@ -260,15 +268,17 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
   # A closed endpoint whose host the allowlist grants: warned, the open one not.
   launch allowed WORK_DIR=$TMPDIR/proj EGRESS_POLICY=enforce EGRESS_BUILTIN=0 EGRESS_ALLOW=forgejo.example,reg.example EGRESS_ENDPOINTS=$PWD/eps.json FORGE_TOKEN=forge-secret
   if grep -q 'warning: EGRESS_ENDPOINTS: forge: tunnel closed refuses every other connection to forgejo.example' $TMPDIR/allowed/out \
-     && ! grep -q 'reg-1: tunnel closed' $TMPDIR/allowed/out; then ok "a closed tunnel over an allowlisted host is warned about"
+     && ! grep -q 'reg-1: tunnel closed' $TMPDIR/allowed/out \
+     && sed 's/\x1b\[[0-9;]*m//g' $TMPDIR/allowed/out | grep -qF "api.anthropic.com: tunnel closed — the guest's own token reaches only the endpoint's paths"; then
+    ok "a closed tunnel over an allowlisted host is warned about; in enforce the contract shows the built-in tunnel closed"
   else bad "no closed-tunnel warning for forgejo.example"; cat $TMPDIR/allowed/out >&2; fi
   # The session contract: one row per endpoint, names never values.
   sed 's/\x1b\[[0-9;]*m//g' $L/out > contract.txt
-  if grep -qF 'endpoint    ● forge → https://forgejo.example, credential FORGE_TOKEN (basic agent-bot), tunnel closed' contract.txt \
+  if grep -qF 'endpoint    ● forge → https://forgejo.example, credential FORGE_TOKEN (basic agent-bot), tunnel closed in enforce (shadow records it)' contract.txt \
      && grep -qF '3 rules: GET /team/app.git/info/refs, POST /team/app.git/git-upload-pack$, POST /team/*/git-receive-pack$' contract.txt \
      && grep -qF "endpoint    ● reg-1 → https://reg.example:8443/api, credential $PWD/key.json (private-token), tunnel open (bypassable)" contract.txt \
      && grep -qF 'EGRESS_ENDPOINT_FORGE_URL · git: https://forgejo.example/, ssh://git@forgejo.example/, git@forgejo.example: go through it' contract.txt \
-     && grep -qF "shadow forwards every request, but adds an endpoint's credential only where its rules allow" contract.txt \
+     && grep -qF "shadow forwards every request, a closed tunnel's too, but adds an endpoint's credential only where its rules allow" contract.txt \
      && grep -qF 'git config (EGRESS_ENDPOINTS)' contract.txt; then
     ok "the contract has a row per endpoint: upstream, credential name, rules, tunnel, URL and git"
   else bad "contract:"; cat contract.txt >&2; fi
