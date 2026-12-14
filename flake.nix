@@ -1227,6 +1227,20 @@
               "$_EGRESS_RULES.src"
             rm -f "$_EGRESS_RULES.src"
             # END egress-allowlist
+            # A closed endpoint takes its host out of the allowlist for
+            # everything else (github.com: Nix fetches, git over ssh). Say so
+            # where an allowlist entry covers that host, since the entry now
+            # does nothing for it.
+            if [ "$EGRESS_POLICY" = shadow ] || [ "$EGRESS_POLICY" = enforce ]; then
+              while IFS=$'\t' read -r _n _h; do
+                if ${pkgs.gawk}/bin/awk -v h="$_h" '
+                    { sub(/#.*/, ""); gsub(/[ \t\r]/, ""); sub(/:[0-9]+$/, ""); sub(/^\*\./, "") }
+                    $0 != "" && (h == $0 || substr(h, length(h) - length($0)) == "." $0) { f = 1; exit }
+                    END { exit !f }' "$_EGRESS_ALLOWLIST_FILE"; then
+                  echo "warning: EGRESS_ENDPOINTS: $_n: tunnel closed refuses every other connection to $_h, which the allowlist grants (Nix fetches, git over ssh, …); \"tunnel\": \"open\" keeps them, bypassable" >&2
+                fi
+              done < <(${pkgs.jq}/bin/jq -r '.[] | select(.tunnel == "closed") | [.name, .host] | @tsv' <<< "$_EGRESS_USER_EPS")
+            fi
           ;; esac
 
           if [ "$EGRESS_POLICY" = "alert" ]; then
@@ -1509,12 +1523,17 @@ EOF
             # with git: true, a git config that sends the forge's URLs there —
             # https, ssh:// and scp-like alike — so no repository needs
             # changing. The guest's microvm-endpoints-git installs it where
-            # /etc/gitconfig includes it (modules/base.nix).
+            # /etc/gitconfig includes it (modules/base.nix). Git never asks
+            # for a password there: a request outside the rules gets the
+            # proxy's 403, or in shadow the upstream's 401, and git should
+            # fail on it rather than prompt. The empty helper drops any
+            # other, and "quit" ends the credential lookup for that URL.
             ${pkgs.jq}/bin/jq -r '.[] | "\(.var)=\(.url)"' <<< "$_EGRESS_USER_EPS" >> "$INSTANCE_ENV"
             if [ "$(${pkgs.jq}/bin/jq '[.[] | select(.git)] | length' <<< "$_EGRESS_USER_EPS")" -gt 0 ]; then
               ${pkgs.jq}/bin/jq -r '"# EGRESS_ENDPOINTS, git: true — this launch only; the proxy adds the credential.",
                 (.[] | select(.git) | "[url \"\(.url)/\"]",
-                  "\tinsteadOf = \(.upstream)/", "\tinsteadOf = ssh://git@\(.host)/", "\tinsteadOf = git@\(.host):")' \
+                  "\tinsteadOf = \(.upstream)/", "\tinsteadOf = ssh://git@\(.host)/", "\tinsteadOf = git@\(.host):",
+                  "[credential \"\(.url)/\"]", "\thelper =", "\thelper = \"!f() { echo quit=1; }; f\"")' \
                 <<< "$_EGRESS_USER_EPS" > "$INSTANCE_GUEST/gitconfig"
             fi
             ;;

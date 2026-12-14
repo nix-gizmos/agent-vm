@@ -226,7 +226,22 @@ pkgs.runCommand "egress-config" { nativeBuildInputs = [ pkgs.jq pkgs.curl pkgs.g
     done
     got=$(cd repo && GIT_CONFIG_GLOBAL=$L/boot/gitconfig git ls-remote --get-url https://reg.example:8443/api/x.git)
     [ "$got" = https://reg.example:8443/api/x.git ] && ok "an endpoint without git: true is left alone" || bad "reg-1 rewritten to $got"
+    # No credential prompt: the helper quits the lookup for the endpoint.
+    if cred=$(cd repo && printf 'url=http://10.0.2.100:3128/forge/team/app.git\n\n' | GIT_CONFIG_GLOBAL=$L/boot/gitconfig GIT_TERMINAL_PROMPT=0 git credential fill 2>&1); then
+      bad "git credential fill succeeded for the endpoint"
+    else
+      case "$cred" in
+        *"told us to quit"*) ok "git never asks for a credential for the endpoint" ;;
+        *) bad "the credential lookup did not quit: $cred" ;;
+      esac
+    fi
   else bad "no gitconfig on the guest share"; ls -l $L/boot >&2; fi
+  if grep -q 'tunnel closed refuses' $L/out; then bad "a closed tunnel warned although nothing allowlists its host"; else ok "no closed-tunnel warning without an allowlist entry"; fi
+  # A closed endpoint whose host the allowlist grants: warned, the open one not.
+  launch allowed WORK_DIR=$TMPDIR/proj EGRESS_POLICY=enforce EGRESS_BUILTIN=0 EGRESS_ALLOW=forgejo.example,reg.example EGRESS_ENDPOINTS=$PWD/eps.json FORGE_TOKEN=forge-secret
+  if grep -q 'warning: EGRESS_ENDPOINTS: forge: tunnel closed refuses every other connection to forgejo.example' $TMPDIR/allowed/out \
+     && ! grep -q 'reg-1: tunnel closed' $TMPDIR/allowed/out; then ok "a closed tunnel over an allowlisted host is warned about"
+  else bad "no closed-tunnel warning for forgejo.example"; cat $TMPDIR/allowed/out >&2; fi
   # The session contract: one row per endpoint, names never values.
   sed 's/\x1b\[[0-9;]*m//g' $L/out > contract.txt
   if grep -qF 'endpoint    ● forge → https://forgejo.example, credential FORGE_TOKEN (basic agent-bot), tunnel closed' contract.txt \

@@ -1097,7 +1097,7 @@ proxy adds the credential upstream. Sealed modes only: outside `shadow` and
 | `auth` | how the credential goes in `Authorization`: `{"scheme": "bearer"}` (the default), `{"scheme": "basic", "user": …}` (git over HTTPS: `x-access-token` on GitHub, the account name on Forgejo), `{"scheme": "token"}` (the Gitea/Forgejo API) |
 | `header` | instead of `auth`: a header of its own that carries the credential as it is, e.g. `private-token` |
 | `rules` | what the endpoint admits, in microvm-policy's [rule syntax](https://github.com/nix-gizmos/microvm-policy#endpoint-rules-allowedpaths): `[METHOD ]/path[$]`, `*` for one path segment, matched case-sensitively against the path as sent. Anything else gets 403 |
-| `tunnel` | `closed` (the default) refuses `CONNECT` to the upstream's exact host on every port, allowlisted or not, so no credential of the guest's own can get round the rules. `open` leaves the host to the allowlist, for a host that is needed otherwise too (`github.com` for Nix fetches); the contract shows it as bypassable |
+| `tunnel` | `closed` (the default) refuses `CONNECT` to the upstream's exact host on every port, allowlisted or not, so no credential of the guest's own can get round the rules. `open` leaves the host to the allowlist, for a host that is needed otherwise too (`github.com` for Nix fetches); the contract shows it as bypassable. The launcher warns when a `closed` endpoint's host is on the allowlist, since that entry then does nothing for it |
 | `git` | `true` writes a git config for this launch, system-wide in the guest, that sends `https://<host>/`, `ssh://git@<host>/` and `git@<host>:` URLs to the endpoint, so clones and remotes need no change |
 
 The file is checked before boot: types, names, URL forms, rules, and that
@@ -1119,6 +1119,10 @@ Rules for git over HTTPS on a forge:
 - **A pull request on Forgejo without the API:** with the push rule,
   `git push origin HEAD:refs/for/main -o title="…" -o description="…"` opens
   one (AGit).
+
+Rules match the path as git sends it: `/team/app.git/…` and `/team/app/…` are
+different paths, so write the rules in the form your remotes use. Git never
+prompts for a password on an endpoint: a request outside the rules fails.
 
 The rules decide which repositories, and read or write. Which refs a push may
 update is the forge's to decide: protect the default branch and tags, and use a
