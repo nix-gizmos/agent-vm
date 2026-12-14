@@ -938,10 +938,17 @@
           for _p in "''${_WINSIZE_PID:-}" "''${_TIMEOUT_PID:-}"; do
             if [ -n "$_p" ]; then kill "$_p" 2>/dev/null || true; fi
           done
-          for _p in "''${_WINSIZE_PID:-}" "''${_TIMEOUT_PID:-}"; do
-            if [ -n "$_p" ]; then wait "$_p" 2>/dev/null || true; fi
-          done
-          _WINSIZE_PID="" _TIMEOUT_PID=""
+          # Each forgotten the moment it has been waited for: a hangup during
+          # the other's wait runs this again, and must not signal a pid
+          # already reaped.
+          if [ -n "''${_WINSIZE_PID:-}" ]; then
+            wait "$_WINSIZE_PID" 2>/dev/null || true
+            _WINSIZE_PID=""
+          fi
+          if [ -n "''${_TIMEOUT_PID:-}" ]; then
+            wait "$_TIMEOUT_PID" 2>/dev/null || true
+            _TIMEOUT_PID=""
+          fi
         }
         cleanup() {
           # On a signal, bash runs this at once, while QEMU may still be
