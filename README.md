@@ -998,7 +998,11 @@ domain is a line in a log and in the session-end report, nothing more.
 
 One caveat on the observe modes: attribution is DNS- and SNI-based, so
 traffic to a hardcoded IP (or with an encrypted ClientHello) appears as
-`ip:port` under "no observed hostname" rather than by name.
+`ip:port` under "no observed hostname" rather than by name. A flow to the
+gateway, `10.0.2.2` or `[fec0::2]`, is always listed there and marked as the
+gateway: it reaches the host's loopback only with `HOST_LOOPBACK=1`, and the
+report shows what the guest tried either way. Link-local and multicast
+traffic, DHCPv6 among it, is left out.
 
 #### Sealed modes: shadow and enforce
 
