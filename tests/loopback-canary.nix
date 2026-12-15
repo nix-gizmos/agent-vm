@@ -6,6 +6,7 @@
 #     only thing the launcher waits for), then one ends: it ends the other,
 #     leaves the marker and stops the slice (no user manager here, so only
 #     the attempt), with 1;
+#   - a listener that ends the moment it is armed: seen all the same;
 #   - stopped (TERM): it ends its listeners, leaves no marker, exits 0.
 { pkgs, canary }:
 
@@ -17,6 +18,11 @@ pkgs.runCommand "loopback-canary" { nativeBuildInputs = [ pkgs.socat pkgs.procps
       (exec 3<>/dev/tcp/127.0.0.1/$1) 2>/dev/null && (exec 3<>/dev/tcp/::1/$1) 2>/dev/null && return 0
       sleep 0.1
     done
+    return 1
+  }
+  gone () { # pattern: no such process, within 5s (a listener's forked
+            # children, which the canary does not wait for, end on their own)
+    for _ in $(seq 1 50); do pgrep -f "$1" > /dev/null || return 0; sleep 0.1; done
     return 1
   }
 
@@ -53,19 +59,33 @@ pkgs.runCommand "loopback-canary" { nativeBuildInputs = [ pkgs.socat pkgs.procps
   [ "$rc" = 1 ] || no "armed: exit $rc, want 1"
   [ -e ended-2 ] || no "armed: no marker"
   grep -q 'stopping the launch (test.slice)' err-2 || no "armed: not said: $(cat err-2)"
-  ! pgrep -f 'LISTEN:7201' > /dev/null || no "armed: a listener is left"
+  gone 'LISTEN:7201' || no "armed: a listener is left"
+
+  # A listener that ends the moment the canary is armed, before it has
+  # begun to watch: still seen, every time.
+  for k in 1 2 3 4 5; do
+    port=$((7210 + k))
+    ${canary} "$port" 6 test.slice "$PWD/ended-5-$k" "$PWD/armed-5-$k" 2> "err-5-$k" &
+    c=$!
+    for _ in $(seq 1 100); do [ -e "armed-5-$k" ] && break; sleep 0.05; done
+    pkill -f "TCP4-LISTEN:$port" || no "at arming ($k): no IPv4 listener to end"
+    rc=0; timeout 10 tail --pid="$c" -f /dev/null || rc=$?
+    [ "$rc" = 0 ] || { no "at arming ($k): the canary did not notice"; kill "$c" 2>/dev/null; }
+    wait "$c" 2>/dev/null || true
+    [ -e "ended-5-$k" ] || no "at arming ($k): no marker"
+  done
 
   # Stopped.
   ${canary} 7202 6 test.slice "$PWD/ended-3" "$PWD/armed-3" 2> err-3 &
   c=$!
   up 7202 || no "stopped: never came up"
-  sleep 0.3
+  for _ in $(seq 1 50); do [ -e armed-3 ] && break; sleep 0.1; done
+  [ -e armed-3 ] || no "stopped: never armed"
   kill -TERM "$c"
   rc=0; wait "$c" || rc=$?
   [ "$rc" = 0 ] || no "stopped: exit $rc, want 0"
   [ ! -e ended-3 ] || no "stopped: marker left"
-  sleep 0.3
-  ! pgrep -f 'LISTEN:7202' > /dev/null || no "stopped: a listener is left"
+  gone 'LISTEN:7202' || no "stopped: a listener is left"
 
   cat err-1 err-4 err-2 err-3
   [ "$fail" = 0 ] && touch $out

@@ -124,12 +124,16 @@
       # path to the host, and leaves the fourth, a file, for the launcher to
       # say why. One that does not come up (a port it could not bind, or a
       # listener that ends before it is armed) only ends it, with 1 and no
-      # fifth file: the launcher tries another port. Stopped itself (TERM, with KillMode=mixed so that
-      # only it gets the signal), it ends its listeners and nothing else.
+      # fifth file: the launcher tries another port. Armed, it looks at its
+      # listeners every half second rather than waiting for one to end: a
+      # wait -n can miss one that ended before it began. Stopped itself
+      # (TERM, with KillMode=mixed so that only it gets the signal), it ends
+      # its listeners and nothing else.
       mkLoopbackCanary = pkgs: pkgs.writeShellScript "host-loopback-canary" ''
         set -u
         port=$1 v6=''${2:-4} slice=''${3:-} ended=''${4:-} armedfile=''${5:-}
-        trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM INT
+        # Its listeners gone before it is: ended, then waited for.
+        trap 'kill $(jobs -p) 2>/dev/null; wait; exit 0' TERM INT
         pids=()
         ${pkgs.socat}/bin/socat TCP4-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork /dev/null &
         pids+=($!)
@@ -150,19 +154,24 @@
         done
         if [ -z "$armed" ]; then
           kill $(jobs -p) 2>/dev/null
+          wait
           echo "host-loopback-canary: no listener on port $port" >&2
           exit 1
         fi
         # Armed from here: whatever ends a listener now stops the slice.
         if [ -n "$armedfile" ]; then : > "$armedfile"; fi
-        wait -n
+        while alive; do
+          ${pkgs.coreutils}/bin/sleep 0.5 &
+          wait "$!" || true
+        done
         trap "" TERM INT
-        kill $(jobs -p) 2>/dev/null
         echo "host-loopback-canary: a listener on port $port ended''${slice:+ — stopping the launch ($slice)}" >&2
         if [ -n "$ended" ]; then : > "$ended" 2>/dev/null || true; fi
         if [ -n "$slice" ]; then
           ${pkgs.systemd}/bin/systemctl --user stop --no-block "$slice" 2>/dev/null || true
         fi
+        kill $(jobs -p) 2>/dev/null
+        wait
         exit 1
       '';
 
