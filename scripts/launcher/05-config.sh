@@ -45,7 +45,70 @@
         _CFG_PROJECT_SHA="" # the sha256 of what was trusted
         _CFG_TRUSTED=1      # 0: --show-config of a project file not trusted
         _cfg_tilde () { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
-        _cfg_err () { echo "error: $*" >&2; exit 1; }
+        # An error: control characters shown as ?, since some of the text is
+        # the project's, which the agent wrote. A launch refused here removes
+        # an earlier launch record, as one refused later does.
+        _CFG_RESET=0
+        _cfg_err () {
+          local m="$*"
+          printf 'error: %s\n' "${m//[[:cntrl:]]/?}" >&2
+          if [ "$_CFG_RESET" = 1 ]; then _record_reset; fi
+          exit 1
+        }
+        # --- Launch record (LAUNCH_RECORD): where it may go ---
+        # What this launch ran with, as JSON, for whatever drove it — written
+        # just before boot, completed at exit; see README "Launch record".
+        # An earlier launch's record at the path is removed here: a launch
+        # that never boots must not leave the last one's standing for its
+        # own. So this runs as early as what it reads is known — once the
+        # environment and the user file are in (the project file may set none
+        # of it, and its shares lie in WORK_DIR) — and again whenever the
+        # config refuses a launch; 10-scope.sh calls it too, which in the
+        # scope's second run sets _RECORD. The path is checked before that
+        # removal, so a path that is refused loses nothing. Paths are
+        # compared canonical (-m: nothing need exist yet), so a symlinked
+        # parent is followed to where the file would be.
+        #
+        # Evidence, so nowhere the guest can write — the work share, this
+        # launcher's state, agent home, a writable share — and in a directory
+        # only this user can write, so no one else can swap the file or plant
+        # one in its place.
+        _RECORD="" _RECORD_CHECKED=0
+        _record_reset () {
+          [ "$_RECORD_CHECKED" = 0 ] || return 0
+          _RECORD_CHECKED=1
+          if [ -n "${LAUNCH_RECORD:-}" ]; then
+            _RECORD="$(realpath -m "$LAUNCH_RECORD")"
+            _GUEST_WRITES=("$(realpath -m "${WORK_DIR:-$(pwd)}")" "$(realpath -m "${XDG_DATA_HOME:-$HOME/.local/share}/@av:dataDirName@")")
+            if [ -n "${AGENT_HOME:-}" ]; then _GUEST_WRITES+=("$(realpath -m "$AGENT_HOME")"); fi
+            for _v in @av:writableShareVars@; do
+              if [ -n "${!_v:-}" ]; then _GUEST_WRITES+=("$(realpath -m "${!_v}")"); fi
+            done
+            for _g in "${_GUEST_WRITES[@]}"; do
+              case "$_RECORD" in "${_g%/}"/*)
+                echo "error: LAUNCH_RECORD=$LAUNCH_RECORD is inside $_g, which the guest can write" >&2
+                exit 1 ;;
+              esac
+            done
+            _RECORD_DIR="$(dirname "$_RECORD")"
+            if [ ! -d "$_RECORD_DIR" ]; then
+              echo "error: LAUNCH_RECORD=$LAUNCH_RECORD: $_RECORD_DIR is not a directory" >&2
+              exit 1
+            fi
+            if [ -z "$(find "$_RECORD_DIR" -maxdepth 0 -user "$(id -u)" ! -perm /022)" ]; then
+              echo "error: LAUNCH_RECORD=$LAUNCH_RECORD: $_RECORD_DIR must be yours and writable by no one else" >&2
+              exit 1
+            fi
+            if [ -L "$LAUNCH_RECORD" ] || { [ -e "$_RECORD" ] && [ ! -f "$_RECORD" ]; }; then
+              echo "error: LAUNCH_RECORD=$LAUNCH_RECORD is not a regular file" >&2
+              exit 1
+            fi
+            if ! rm -f "$_RECORD" 2>/dev/null; then
+              echo "error: cannot write LAUNCH_RECORD=$LAUNCH_RECORD: the earlier record cannot be removed" >&2
+              exit 1
+            fi
+          fi
+        }
 
         # The launcher's own arguments: one-off actions. The agent's go in
         # AGENTS_ARGS.
@@ -64,6 +127,7 @@
             *) _cfg_err "unknown argument '$_a': the launcher takes --show-config and --trust; the agent's arguments go in AGENTS_ARGS" ;;
           esac
         done
+        if [ "$_ARG_SHOW" = 0 ]; then _CFG_RESET=1; fi
 
         # The nearest setting to a mistyped key, for the error.
         _cfg_dist () { # Levenshtein distance of two strings
@@ -212,6 +276,7 @@
             _cfg_apply
             _CFG_USER_USED="$_CFG_USER"
           fi
+          if [ "$_CFG_RESET" = 1 ]; then _record_reset; fi
 
           # The workspace, as the user file and the environment have it. One
           # that does not exist has no project file; 10-scope.sh refuses it,
@@ -254,7 +319,8 @@
             _cfg_copy "$_pf" "$_snap/conf" ".agent-vm.conf"
             _cfg_parse "$_snap/conf" ".agent-vm.conf" project "$_CFG_ROOT"
             # What is trusted: the file, and every file it names (an
-            # allowlist, a settings file), whose content is policy too.
+            # allowlist, a settings file, CA certificates), whose content is
+            # policy too.
             mkdir "$_snap/files"
             {
               echo "=== .agent-vm.conf"
@@ -262,10 +328,26 @@
               for _k in "${_CFG_NAMES[@]}"; do
                 [ -n "${_CFG_LV[$_k]:-}" ] || continue
                 case "${_CFG_KIND[$_k]}" in path|file) ;; *) continue ;; esac
-                [ -f "${_CFG_LV[$_k]}" ] || continue
-                _cfg_copy "${_CFG_LV[$_k]}" "$_snap/files/$_k" ".agent-vm.conf: $_k"
-                echo "=== $_k: ${_CFG_LV[$_k]#"$_CFG_ROOT"/}"
-                cat "$_snap/files/$_k"; [ -z "$(tail -c1 "$_snap/files/$_k")" ] || echo
+                _v="${_CFG_LV[$_k]}"
+                if [ -f "$_v" ]; then
+                  _cfg_copy "$_v" "$_snap/files/$_k" ".agent-vm.conf: $_k"
+                  echo "=== $_k: ${_v#"$_CFG_ROOT"/}"
+                  cat "$_snap/files/$_k"; [ -z "$(tail -c1 "$_snap/files/$_k")" ] || echo
+                elif [ -d "$_v" ] && [[ " $_CFG_SNAPDIRS " == *" $_k "* ]]; then
+                  # A directory of policy (CA certificates): its regular
+                  # files, top level only, as the launch reads them.
+                  mkdir "$_snap/files/$_k"
+                  _n=0
+                  while IFS= read -r -d '' _c; do
+                    _b="${_c##*/}"
+                    case "$_b" in *[[:cntrl:]]*) _cfg_err ".agent-vm.conf: $_k: $(_cfg_tilde "$_v") holds a file whose name has a control character" ;; esac
+                    _n=$((_n + 1))
+                    [ "$_n" -le 64 ] || _cfg_err ".agent-vm.conf: $_k: $(_cfg_tilde "$_v") holds more than 64 files"
+                    _cfg_copy "$_c" "$_snap/files/$_k/$_b" ".agent-vm.conf: $_k"
+                    echo "=== $_k: ${_v#"$_CFG_ROOT"/}/$_b"
+                    cat "$_snap/files/$_k/$_b"; [ -z "$(tail -c1 "$_snap/files/$_k/$_b")" ] || echo
+                  done < <(find "$_v" -mindepth 1 -maxdepth 1 -type f -print0 | LC_ALL=C sort -z)
+                fi
               done
             } > "$_snap/bundle"
             _CFG_PROJECT_SHA="$(sha256sum < "$_snap/bundle" | cut -d' ' -f1)"
@@ -318,7 +400,7 @@
             # trust state, which the guest cannot reach.
             if [ "$_CFG_TRUSTED" = 1 ]; then
               for _k in "${!_CFG_LV[@]}"; do
-                if [ -f "$_snap/files/$_k" ]; then _CFG_LV[$_k]="$_entry/files/$_k"; fi
+                if [ -e "$_snap/files/$_k" ]; then _CFG_LV[$_k]="$_entry/files/$_k"; fi
               done
             fi
             _cfg_apply

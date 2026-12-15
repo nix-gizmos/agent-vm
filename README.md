@@ -566,7 +566,9 @@ It is written just before the VM boots and completed when the launch ends:
 A record whose `ended` is still `null` after the launcher has gone is one whose
 launcher was killed. A record already at the path is removed when the launcher
 starts, so a launch that is refused before boot leaves none, rather than the
-previous run's. The file is owner-only and replaced whole on each write, from a
+previous run's — a refusal by the config files included, except for a user file
+that cannot be read, which may be what names the record. `--show-config`
+removes nothing. The file is owner-only and replaced whole on each write, from a
 fresh file of its own. It may not be anywhere the guest can write — inside
 `WORK_DIR`, this launcher's state (`$XDG_DATA_HOME/<agent>-microvm`),
 `AGENT_HOME`, or a writable share; a symlinked parent is followed to where the
@@ -1294,15 +1296,17 @@ Every setting below can come from four places; a later one wins:
 4. the environment, for a one-off change.
 
 Both files hold `KEY=value` lines with the variable names of the table below,
-and `#` comment lines:
+and `#` comment lines (a `#` after a value is part of the value):
 
 ```sh
 # ~/.config/agent-vm/config
 EGRESS_POLICY=enforce
 API_BUDGET_TOKENS=2000000
-ANTHROPIC_API_KEY=sk-ant-…        # only if the file is mode 600
-EXTRA_ENV=DISABLE_TELEMETRY=1     # a comma-separated setting may take
-EXTRA_ENV=TZ=Europe/Berlin        #   one entry per line instead
+# An API key only if the file is mode 600
+ANTHROPIC_API_KEY=sk-ant-…
+# A comma-separated setting may take one entry per line instead
+EXTRA_ENV=DISABLE_TELEMETRY=1
+EXTRA_ENV=TZ=Europe/Berlin
 ```
 
 The files are parsed, never sourced. A value is the rest of the line,
@@ -1329,7 +1333,8 @@ came from, and the [launch record](#launch-record) keeps the same under
 **The project file is trusted per change.** The agent can write the
 workspace, so the launcher reads `.agent-vm.conf` only once you have accepted
 it as it is. The first time, and after every change to it or to a file it
-names (an allowlist, a settings file), the launch stops and shows the file, or
+names (an allowlist, a settings file, CA certificates — for a directory, the
+regular files at its top level, at most 64), the launch stops and shows the file, or
 its diff against the version you last trusted, with control characters made
 visible. At a terminal it asks; `--trust` accepts it up front; a launch with
 no one to ask (no terminal, or `NO_PAUSE=1`) refuses it. The trusted version

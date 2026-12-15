@@ -34,6 +34,9 @@
 #   append   true for a comma-separated value: in a config file, the key may
 #            be repeated, one entry per line, and the lines are joined
 #            (type list implies it)
+#   snapshotDir  true for a path that may be a directory of files that are
+#            policy (CA certificates): trusting the project file covers its
+#            files, and the launch uses the trusted copies
 #   guest    true for a variable the guest reads, set through EXTRA_ENV; a
 #            config file refuses it under its own name
 #   check    "schema" (the default: the generated check is the whole check)
@@ -143,7 +146,7 @@ let
       docDefault = "—";
       help = "The API key for Codex CLI and Pi.";
       doc = "API key for Codex CLI (codex flavor) and Pi (pi flavor)"; }
-    { name = "EXTRA_CA_CERTS"; type = "path"; check = "launcher"; sources = "project-path";
+    { name = "EXTRA_CA_CERTS"; type = "path"; check = "launcher"; sources = "project-path"; snapshotDir = true;
       docDefault = "(system CAs only)";
       help = "A PEM file or directory of CA certificates the guest trusts.";
       doc = "Path to a PEM file or directory of PEM files containing custom CA certificates to trust inside the VM"; }
@@ -312,6 +315,8 @@ let
   # of each setting, as bash: the names in schema order (a share's variable
   # in place of SHARE_<NAME>), where each may come from, and its kind:
   # secret, append (comma-joined lines), path, file, guest, or plain.
+  # And the settings whose value may be a directory of files that are
+  # policy (snapshotDir): trusting the project file covers those files.
   config = { skip ? [ ], shareVars ? [ ] }:
     let
       mine = lib.filter (s: !(lib.elem s.name skip)) settings;
@@ -326,6 +331,7 @@ let
       _CFG_NAMES=(${lib.concatMapStringsSep " " (s: s.name) all})
       declare -A _CFG_SRC=(${lib.concatMapStringsSep " " (s: "[${s.name}]=${s.sources}") all})
       declare -A _CFG_KIND=(${lib.concatMapStringsSep " " (s: "[${s.name}]=${kind s}") all})
+      _CFG_SNAPDIRS=${q (lib.concatMapStringsSep " " (s: s.name) (lib.filter (s: s.snapshotDir or false) all))}
       _CFG_RESERVED=${q (lib.concatStringsSep " " reservedGuestKeys)}'';
 
   # The guest's policy state: the launcher writes these keys into the env

@@ -4,7 +4,8 @@
 # quotes), what the project file may set, the user file's permissions, the
 # reserved EXTRA_ENV keys, and the project file's trust — new and changed
 # files refused when nobody can be asked, --trust, the named files' content
-# covered by it, and a control sequence shown, not obeyed.
+# (a certificate directory's too) covered by it, and a control sequence shown,
+# not obeyed — and an earlier launch record removed when they refuse a launch.
 { pkgs, runner }:
 
 pkgs.runCommand "config-files" { nativeBuildInputs = [ pkgs.diffutils ]; } ''
@@ -141,6 +142,41 @@ pkgs.runCommand "config-files" { nativeBuildInputs = [ pkgs.diffutils ]; } ''
   printf '# \033[2Khidden\nEGRESS_POLICY=enforce\n' > "$P/.agent-vm.conf"
   refused "not trusted" run "$R"
   if grep -qF '^[[2Khidden' "$TMPDIR/err" && ! grep -q $'\033' "$TMPDIR/err"; then ok "a control sequence is shown as text"; else bad "a control sequence reached the terminal"; fi
+
+  # A directory of CA certificates: its files are trusted with it, and used
+  # as the trusted copies.
+  fresh
+  proj "EXTRA_CA_CERTS=certs"
+  mkdir "$P/certs"; echo "PEM-ONE" > "$P/certs/a.pem"
+  refused "not trusted" run "$R"
+  grep -qF "=== EXTRA_CA_CERTS: certs/a.pem" "$TMPDIR/err" && grep -qF PEM-ONE "$TMPDIR/err" \
+    && ok "a certificate directory is shown with its files" || bad "the certificates were not shown: $(cat "$TMPDIR/err")"
+  run "$R" --trust --show-config || bad "--trust: $(cat "$TMPDIR/err")"
+  _ca="$(row EXTRA_CA_CERTS | awk '{print $NF}')"
+  case "$_ca" in "$H/.local/state/agent-vm/trusted/"*/files/EXTRA_CA_CERTS) ok "the certificates are the trusted copies" ;; *) bad "EXTRA_CA_CERTS is $_ca" ;; esac
+  [ "$(cat "$_ca/a.pem")" = PEM-ONE ] && ok "the copy holds what was trusted" || bad "the copy holds $(cat "$_ca/a.pem")"
+  echo "PEM-TWO" > "$P/certs/b.pem"
+  refused "not trusted (new, or changed since it was)" run "$R"
+  grep -q "^+PEM-TWO" "$TMPDIR/err" && ok "a new certificate is a change" || bad "no diff: $(cat "$TMPDIR/err")"
+
+  # A control sequence in a refusal is shown as text, too.
+  fresh
+  printf 'EXTRA_ENV=\033[2Kx\n' > "$P/.agent-vm.conf"
+  refused "takes NAME=value entries only" show
+  ! grep -q $'\033' "$TMPDIR/err" && ok "no control sequence in the error" || bad "a control sequence reached the terminal"
+
+  # A launch the config refuses removes an earlier launch record;
+  # --show-config leaves it.
+  fresh; mkdir -m 700 "$TMPDIR/t/rec"; echo '{"old":1}' > "$TMPDIR/t/rec/r.json"
+  proj "VM_MEM=4096"
+  show LAUNCH_RECORD="$TMPDIR/t/rec/r.json"
+  [ -e "$TMPDIR/t/rec/r.json" ] && ok "--show-config keeps the record" || bad "--show-config removed the record"
+  refused "not trusted" run LAUNCH_RECORD="$TMPDIR/t/rec/r.json" "$R"
+  [ ! -e "$TMPDIR/t/rec/r.json" ] && ok "a refused launch leaves no record" || bad "the earlier record is still there"
+  echo '{"old":1}' > "$TMPDIR/t/rec/r.json"
+  user "LAUNCH_RECORD=$TMPDIR/t/rec/r.json" "VM_MEMORY=1"
+  refused "VM_MEMORY is not a setting" run "$R"
+  [ -e "$TMPDIR/t/rec/r.json" ] && ok "a broken user file: its record is not known yet" || bad "a record named by a broken user file was removed"
 
   # The launcher's own arguments.
   fresh
