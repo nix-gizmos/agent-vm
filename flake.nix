@@ -247,12 +247,15 @@
           names = lib.attrNames values;
           has = s: t: builtins.replaceStrings [ s ] [ "" ] t != t;
           unused = lib.filter (n: !has "@av:${n}@" text) names;
+          # Checked on the files, not on the result: a value may itself
+          # hold "@av:" (a share's mount point, say), which is data.
+          unresolved = builtins.replaceStrings (map (n: "@av:${n}@") names) (map (_: "") names) text;
+          unfilled = lib.unique (map lib.head (lib.filter lib.isList (builtins.split "@av:([^@]*)@" unresolved)));
           filled = builtins.replaceStrings (map (n: "@av:${n}@") names) (map (n: values.${n}) names) text;
-          unfilled = lib.unique (map lib.head (lib.filter lib.isList (builtins.split "@av:([^@]*)@" filled)));
         in
         assert lib.assertMsg (unused == [ ])
           "${what}: values without a placeholder: ${lib.concatStringsSep ", " unused}";
-        assert lib.assertMsg (!has "@av:" filled)
+        assert lib.assertMsg (!has "@av:" unresolved)
           "${what}: placeholders without a value: ${lib.concatStringsSep ", " unfilled}";
         filled;
 
