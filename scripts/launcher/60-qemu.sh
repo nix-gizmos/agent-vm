@@ -21,7 +21,7 @@
             --translate-gid "map:1000:0:1" \
             --socket-group="$(id -gn)"
 
-        for i in $(seq 1 50); do
+        for _ in $(seq 1 50); do
           [ -S "$GUEST_SOCK" ] && break
           sleep 0.1
         done
@@ -48,7 +48,7 @@
               --socket-group="$(id -gn)"
         done
         for _i in "${!_SHARE_NAMES[@]}"; do
-          for i in $(seq 1 50); do
+          for _ in $(seq 1 50); do
             [ -S "${_SHARE_SOCK[$_i]}" ] && break
             sleep 0.1
           done

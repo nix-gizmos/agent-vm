@@ -294,7 +294,7 @@ EOF
             @av:systemd@/bin/systemd-run --user --unit="$EGRESS_UNIT" --collect "${_UNIT_PROPS[@]}" "$(describe "egress proxy, EGRESS_POLICY=$EGRESS_POLICY")" \
               ${_EGRESS_SETENV[@]+"${_EGRESS_SETENV[@]}"} \
               -- @av:egressProxy@/bin/egress-proxy -config "$_EGRESS_PROXY_CFG"
-            for i in $(seq 1 50); do
+            for _ in $(seq 1 50); do
               [ -s "$_EGRESS_PORTFILE" ] && break
               sleep 0.1
             done
@@ -337,7 +337,7 @@ EOF
               --socket-path="$NET_SOCK" \
               @av:passtArgs@ \
               ${_PASST_HOST[@]+"${_PASST_HOST[@]}"}
-          for i in $(seq 1 50); do
+          for _ in $(seq 1 50); do
             [ -S "$NET_SOCK" ] && break
             sleep 0.1
           done
@@ -382,7 +382,7 @@ EOF
             _canary_taken "$_p" && continue
             @av:systemd@/bin/systemd-run --user --unit="$CANARY_UNIT" --collect "${_UNIT_PROPS[@]}" -p KillMode=mixed "$(describe "canary on the host's loopback, for the guest's check")" \
               -- @av:loopbackCanary@ "$_p" "${_CANARY_V6:-4}" "$SLICE" "$INSTANCE_DIR/loopback-canary-ended" "$_CANARY_ARMED"
-            for i in $(seq 1 60); do
+            for _ in $(seq 1 60); do
               if [ -e "$_CANARY_ARMED" ]; then _CANARY_PORT=$_p; break; fi
               @av:systemd@/bin/systemctl --user is-active --quiet "$CANARY_UNIT" || break
               sleep 0.1
@@ -454,7 +454,7 @@ EOF
             --socket-group="$(id -gn)" \
             --xattr
 
-        for i in $(seq 1 50); do
+        for _ in $(seq 1 50); do
           [ -S "$AGENT_SOCK" ] && break
           sleep 0.1
         done

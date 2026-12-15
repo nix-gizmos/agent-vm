@@ -411,7 +411,7 @@
             --cache="$WORK_CACHE"
 
         # Wait for socket
-        for i in $(seq 1 50); do
+        for _ in $(seq 1 50); do
           [ -S "$SOCK" ] && break
           sleep 0.1
         done

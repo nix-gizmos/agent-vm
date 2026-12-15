@@ -591,6 +591,20 @@
           inherit pkgs lib;
           runner = self.packages.${system}.claude;
         };
+        # shellcheck over every flavor's built launcher, where the placeholders
+        # are filled. From -S warning; excluded until they are worked down
+        # (count per flavor):
+        #   SC2088 (1)  _tilde prints "~/…" for display: the tilde is meant literal
+        #   SC2154 (2)  _j, _js: assigned inside the stop watcher's single-quoted trap
+        #   SC2194 (1)  case " @av:namespaceReserved@ ": a constant filled in at build
+        #   SC2261 (2)  >&"$_WINSIZE_FD" 2>/dev/null: an fd from exec {…}, not a file
+        launcher-shellcheck = pkgs.runCommand "launcher-shellcheck" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
+          ${lib.concatMapStrings (flavor: ''
+            echo "launcher-shellcheck: ${flavor}"
+            shellcheck -S warning -e SC2088,SC2154,SC2194,SC2261 ${self.packages.${system}.${flavor}.launcher}/bin/microvm-run
+          '') (lib.attrNames vmFlavors)}
+          touch $out
+        '';
         launcher-winsize = import ./tests/launcher-winsize.nix {
           inherit pkgs lib;
           runner = self.packages.${system}.claude;
