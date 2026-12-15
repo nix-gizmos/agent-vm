@@ -922,17 +922,21 @@ By default the VM has unrestricted outbound access (`EGRESS_POLICY=open`).
 > only DNS to `10.0.2.3` still goes to the host's resolver, wherever it
 > listens. `HOST_LOOPBACK=1` turns the mapping back on, for a registry cache
 > or a model server on the host's loopback (see
-> [Registry mirrors](#registry-mirrors)). Each launch checks that the mapping
-> is off: the launcher listens on a free port of the host's loopback (a
-> canary, `claude_microvm-<id>-loopback-canary`, that accepts and closes), and
-> the guest tries to reach it through its gateway (`10.0.2.2` and `fec0::2`)
-> at boot, before the agent starts, once it has a route to both, for at most
-> two seconds. If it connects, or a route is still missing after 30 seconds,
-> the agent does not start, and the console names `HOST_LOOPBACK=1` as the
-> way to allow it on purpose (override with
-> `EXTRA_ENV=HOST_LOOPBACK_PROBE_IGNORE=1`). Should the canary end while the
-> VM runs, it stops the launch, since the check would pass without it. The
-> session contract's `loopback` row says so. Services the host offers on other
+> [Registry mirrors](#registry-mirrors)). What keeps the mapping off is
+> `--no-map-gw` itself, with the passt that agent-vm pins, the one
+> `tests/passt-host-loopback.nix` runs. On top of that, each launch has a
+> tripwire for a regression on the machine it runs on: the launcher listens
+> on a free port of the host's loopback (a canary,
+> `claude_microvm-<id>-loopback-canary`, that accepts and closes), and the
+> guest tries to reach it through its gateway (`10.0.2.2` and `fec0::2`) at
+> boot, before the agent starts, once it has a route to both, for at most two
+> seconds. If it connects, or a route is still missing after 30 seconds, the
+> agent does not start, and the console names `HOST_LOOPBACK=1` as the way to
+> allow it on purpose (override with `EXTRA_ENV=HOST_LOOPBACK_PROBE_IGNORE=1`).
+> It is a tripwire, not a proof: with no listener the probe would pass too,
+> so a canary that fails after it was up stops the launch. One killed
+> outright on the host (SIGKILL, the OOM killer) cannot, which no guest can
+> bring about. The session contract's `loopback` row says it is checked. Services the host offers on other
 > addresses (`0.0.0.0`, its LAN address, `docker0`) stay reachable, as from
 > any machine on the network. The sealed modes stay on slirp and close it
 > with `restrict=on`, and the guest checks the seal at boot (see

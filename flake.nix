@@ -128,7 +128,10 @@
       # listeners every half second rather than waiting for one to end: a
       # wait -n can miss one that ended before it began. Stopped itself
       # (TERM, with KillMode=mixed so that only it gets the signal), it ends
-      # its listeners and nothing else.
+      # its listeners and nothing else. Killed outright (SIGKILL, the OOM
+      # killer) it can do nothing: that takes the host, not the guest, and
+      # the check is a tripwire for a regression, not the guarantee, which is
+      # --no-map-gw with the pinned passt (tests/passt-host-loopback.nix).
       mkLoopbackCanary = pkgs: pkgs.writeShellScript "host-loopback-canary" ''
         set -u
         port=$1 v6=''${2:-4} slice=''${3:-} ended=''${4:-} armedfile=''${5:-}
