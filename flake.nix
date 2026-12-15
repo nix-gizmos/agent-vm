@@ -116,16 +116,19 @@
       #
       # It must outlive the guest's check: with no listener, a gateway mapped
       # to the host's loopback would refuse the probe, and a refusal passes.
-      # So once both listeners answer, it is armed: if one ends after that,
-      # it stops the launch's slice, the third argument, which takes passt
-      # with it, and with passt the guest's only path to the host, and leaves
-      # the fourth, a file, for the launcher to say why. One that does not
-      # come up (a port it could not bind) only ends it, with 1: the launcher
-      # tries another port. Stopped itself (TERM, with KillMode=mixed so that
+      # So once both listeners answer, it is armed, and says so by creating
+      # the fifth argument, a file: the launcher waits for that, not for the
+      # listeners, so a launch only goes on with a canary that is armed. If
+      # a listener ends after that, it stops the launch's slice, the third
+      # argument, which takes passt with it, and with passt the guest's only
+      # path to the host, and leaves the fourth, a file, for the launcher to
+      # say why. One that does not come up (a port it could not bind, or a
+      # listener that ends before it is armed) only ends it, with 1 and no
+      # fifth file: the launcher tries another port. Stopped itself (TERM, with KillMode=mixed so that
       # only it gets the signal), it ends its listeners and nothing else.
       mkLoopbackCanary = pkgs: pkgs.writeShellScript "host-loopback-canary" ''
         set -u
-        port=$1 v6=''${2:-4} slice=''${3:-} ended=''${4:-}
+        port=$1 v6=''${2:-4} slice=''${3:-} ended=''${4:-} armedfile=''${5:-}
         trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM INT
         pids=()
         ${pkgs.socat}/bin/socat TCP4-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork /dev/null &
@@ -150,6 +153,8 @@
           echo "host-loopback-canary: no listener on port $port" >&2
           exit 1
         fi
+        # Armed from here: whatever ends a listener now stops the slice.
+        if [ -n "$armedfile" ]; then : > "$armedfile"; fi
         wait -n
         trap "" TERM INT
         kill $(jobs -p) 2>/dev/null
@@ -1522,24 +1527,25 @@ EOF
         if [ -n "$_CANARY_UNIT_NAME" ]; then
           # The host's ::1, if it has one: /proc/net/if_inet6 lists it on lo.
           if ${pkgs.gnugrep}/bin/grep -q '^0\{31\}1 ' /proc/net/if_inet6 2>/dev/null; then _CANARY_V6=6; fi
-          _canary_up () {
-            (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null \
-              && { [ -z "$_CANARY_V6" ] || (exec 3<>"/dev/tcp/::1/$1") 2>/dev/null; }
-          }
           _canary_taken () {
             (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null \
               || { [ -n "$_CANARY_V6" ] && (exec 3<>"/dev/tcp/::1/$1") 2>/dev/null; }
           }
           CANARY_UNIT="$_CANARY_UNIT_NAME"
           # A random port in the dynamic range, again if it is taken: the
-          # unit ends at once when a listener cannot bind.
+          # unit ends at once when a listener cannot bind. Up once the canary
+          # says it is armed (see mkLoopbackCanary), not when its listeners
+          # answer: one that ended in between would leave it unarmed, and the
+          # guest's check passing on a dead canary.
+          _CANARY_ARMED="$INSTANCE_DIR/loopback-canary-armed"
           for _try in 1 2 3 4 5; do
+            rm -f "$_CANARY_ARMED"
             _p=$(( 49152 + RANDOM % 16384 ))
             _canary_taken "$_p" && continue
             ${pkgs.systemd}/bin/systemd-run --user --unit="$CANARY_UNIT" --collect "''${_UNIT_PROPS[@]}" -p KillMode=mixed "$(describe "canary on the host's loopback, for the guest's check")" \
-              -- ${mkLoopbackCanary pkgs} "$_p" "''${_CANARY_V6:-4}" "$SLICE" "$INSTANCE_DIR/loopback-canary-ended"
-            for i in $(seq 1 30); do
-              if _canary_up "$_p"; then _CANARY_PORT=$_p; break; fi
+              -- ${mkLoopbackCanary pkgs} "$_p" "''${_CANARY_V6:-4}" "$SLICE" "$INSTANCE_DIR/loopback-canary-ended" "$_CANARY_ARMED"
+            for i in $(seq 1 60); do
+              if [ -e "$_CANARY_ARMED" ]; then _CANARY_PORT=$_p; break; fi
               ${pkgs.systemd}/bin/systemctl --user is-active --quiet "$CANARY_UNIT" || break
               sleep 0.1
             done
