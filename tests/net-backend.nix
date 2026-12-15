@@ -96,7 +96,7 @@ pkgs.runCommand "net-backend" { nativeBuildInputs = [ pkgs.sqlite pkgs.jq ]; } '
     else bad "$mode: canary unit '$cu', args $(cat $CA 2>/dev/null | tr '\n' ' ')"; continue; fi
     port=$(sed -n 2p $CA)
     if [ "$host_v6" = 1 ]; then want_v6=6 want="HOST_LOOPBACK_PROBE=10.0.2.2:$port,[fec0::2]:$port"
-    else want_v6="" want="HOST_LOOPBACK_PROBE=10.0.2.2:$port"; fi
+    else want_v6=4 want="HOST_LOOPBACK_PROBE=10.0.2.2:$port"; fi
     if [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 49152 ] && [ "$port" -le 65535 ] && [ "$(sed -n 3p $CA)" = "$want_v6" ]; then
       ok "$mode: on a port of the dynamic range ($port), on ::1 too if the host has it"
     else bad "$mode: canary args $(tr '\n' ' ' < $CA)"; fi

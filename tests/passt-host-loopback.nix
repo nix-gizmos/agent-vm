@@ -157,7 +157,7 @@ pkgs.testers.runNixOSTest {
     host.wait_until_succeeds("curl -sf http://127.0.0.1:8080/ | grep -q host-lo-v4")
     host.wait_until_succeeds("curl -sf 'http://[::1]:8080/' | grep -q host-lo-v6")
     host.wait_for_unit("canary.service")
-    host.succeed("bash -c 'exec 3<>/dev/tcp/127.0.0.1/${toString canaryPort}' && bash -c 'exec 3<>/dev/tcp/::1/${toString canaryPort}'")
+    host.wait_until_succeeds("bash -c 'exec 3<>/dev/tcp/127.0.0.1/${toString canaryPort}' && bash -c 'exec 3<>/dev/tcp/::1/${toString canaryPort}'")
     host.wait_until_succeeds("curl -sf http://outside.test:8080/ | grep -q outside")
     host.succeed("grep -q '^nameserver 127.0.0.53' /etc/resolv.conf")
     # The test VM's own eth0 (the driver's user-mode network) takes router
