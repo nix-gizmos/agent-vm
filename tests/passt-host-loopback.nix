@@ -69,12 +69,17 @@ let
     # Generous: on a CI runner without KVM the test VM is emulated and this
     # guest is emulated inside it, around fifteen times slower than nested
     # emulation under KVM (minutes per boot, where it takes half a minute).
+    # The whole guest is its initramfs, unpacked into memory, and the
+    # host-loopback check's closure (iproute2 since microvm-policy v0.9.1)
+    # takes about 100 MiB of it: 256 MiB failed to unpack it. A panic
+    # reboots, which -no-reboot turns into QEMU ending, at once rather than
+    # at the timeout.
     _t0=$(date +%s)
-    timeout 1500 ${qemu}/bin/qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 256 \
+    timeout 1500 ${qemu}/bin/qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 512 \
       -nographic -no-reboot -nodefaults -serial stdio \
       -sandbox on,obsolete=deny,resourcecontrol=deny \
       -kernel ${guest}/bzImage -initrd ${guest}/initrd \
-      -append "console=ttyS0 quiet probe=$probes''${checks:+ check=$checks}" \
+      -append "console=ttyS0 quiet panic=-1 probe=$probes''${checks:+ check=$checks}" \
       -netdev "$netdev" -device virtio-net-pci,netdev=usernet ''${dump[@]+"''${dump[@]}"} 2>&1 | tr -d '\r'
     echo "== guest ran $(( $(date +%s) - _t0 ))s"
     if [ -n "$passt_pid" ]; then
