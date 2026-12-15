@@ -60,9 +60,10 @@ database** view (knows only what the VM registered since boot).
 Four pieces, all shipped:
 
 1. **The launcher** (`scripts/launcher/`) — just before launching QEMU, the runner `sqlite3 .backup`s the host's
-   `/nix/var/nix/db/db.sqlite` to `$AGENT_DIR/.microvm-nix-db.sqlite`, riding in on the existing
-   `agent-home` virtiofs share rather than a new mount. `.backup` rather than `cp` so the
-   snapshot is consistent under concurrent host writes.
+   `/nix/var/nix/db/db.sqlite` to `$INSTANCE_GUEST/nix-db.sqlite`, the launch's own guest
+   share (read-only to the guest at `/run/microvm`, removed when the launch ends) rather than a
+   new mount. `.backup` rather than `cp` so the snapshot is consistent under concurrent host
+   writes.
 2. **`modules/base.nix`** — `microvm-import-nix-db.service`, a oneshot that installs that
    snapshot over `/nix/var/nix/db/db.sqlite`, ordered `Before=nix-daemon.service` and pulled in
    by `WantedBy=nix-daemon.service`.
@@ -122,8 +123,9 @@ Both are load-bearing; the code carries comments saying so.
   and produce exactly the whiteout storm the fix exists to avoid. Don't run it in the VM; only
   paths built inside the VM (real files in `/nix/.rw-store/store`) are reclaimable anyway. That
   subset is what `vm-store-prune` deletes — see below.
-- **The snapshot costs ~97 MiB on the `agent-home` share** per launch, and grows with the host's
-  store. Worth watching if that share is ever space-constrained.
+- **The snapshot costs ~97 MiB in the launch's instance dir** (under `$XDG_RUNTIME_DIR`, often
+  a tmpfs, so memory) for as long as the launch runs, and grows with the host's store. Worth
+  watching where that directory is small.
 - **Schema drift is possible in principle.** Host and guest take nix from the same nixpkgs input,
   so they agree today. If the host's nix ever outruns the guest's, importing a newer DB schema
   could break it; `nix-store --verify` with a fallback to the fresh DB would be the cheap defence.
