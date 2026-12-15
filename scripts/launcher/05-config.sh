@@ -111,6 +111,17 @@
           fi
         }
 
+        # How this launcher was started, for the configure step's fresh start
+        # (parts/configure.sh): its arguments, and — in the first run, before
+        # anything here exports a setting — its environment and directory.
+        _MICROVM_ARGV0="$0"
+        _MICROVM_ARGS=("$@")
+        if [ -z "${_MICROVM_SCOPE:-}" ]; then
+          _MICROVM_ENV0="$(export -p)"
+          _MICROVM_PWD0="$PWD"
+          export _MICROVM_ENV0 _MICROVM_PWD0
+        fi
+
         # The launcher's own arguments: one-off actions. The agent's go in
         # AGENTS_ARGS.
         _ARG_SHOW=0 _ARG_TRUST=0
