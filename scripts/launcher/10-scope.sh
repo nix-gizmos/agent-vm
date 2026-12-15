@@ -1,4 +1,3 @@
-        set -euo pipefail
         # --- Launch record (LAUNCH_RECORD): where it may go ---
         # What this launch ran with, as JSON, for whatever drove it — written
         # just before boot, completed at exit; see README "Launch record".
@@ -202,7 +201,7 @@
         # lib/settings.nix: unset ones get their defaults here. What the
         # schema cannot say (paths, files, formats of their own, settings that
         # must or must not go together) is checked below, by hand.
-        @av:settingsChecks@
+        _settings_checks
         # A wall-clock limit on the VM: when it is up, the power button, and
         # QEMU's quit if the guest has not gone VM_TIMEOUT_GRACE later — see
         # "Wall-clock limit" below. Seconds, or with an s/m/h suffix; 0 is none.
