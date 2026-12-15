@@ -112,18 +112,52 @@
       # reach it by if the gateway still led to the host's loopback:
       # HOST_LOOPBACK_PROBE=10.0.2.2:<port>,[fec0::2]:<port>. microvm-policy's
       # host-loopback-probe tries them at boot, and one that connects keeps
-      # the agent from starting (modules/base.nix). It accepts and closes, and
-      # ends when either listener does (a port it could not bind).
+      # the agent from starting (modules/base.nix). It accepts and closes.
+      #
+      # It must outlive the guest's check: with no listener, a gateway mapped
+      # to the host's loopback would refuse the probe, and a refusal passes.
+      # So once both listeners answer, it is armed: if one ends after that,
+      # it stops the launch's slice, the third argument, which takes passt
+      # with it, and with passt the guest's only path to the host, and leaves
+      # the fourth, a file, for the launcher to say why. One that does not
+      # come up (a port it could not bind) only ends it, with 1: the launcher
+      # tries another port. Stopped itself (TERM, with KillMode=mixed so that
+      # only it gets the signal), it ends its listeners and nothing else.
       mkLoopbackCanary = pkgs: pkgs.writeShellScript "host-loopback-canary" ''
         set -u
-        port=$1
-        ${pkgs.socat}/bin/socat TCP4-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork /dev/null &
-        if [ "''${2:-}" = 6 ]; then
-          ${pkgs.socat}/bin/socat TCP6-LISTEN:"$port",bind='[::1]',ipv6only=1,reuseaddr,fork /dev/null &
-        fi
+        port=$1 v6=''${2:-4} slice=''${3:-} ended=''${4:-}
         trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM INT
+        pids=()
+        ${pkgs.socat}/bin/socat TCP4-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork /dev/null &
+        pids+=($!)
+        if [ "$v6" = 6 ]; then
+          ${pkgs.socat}/bin/socat TCP6-LISTEN:"$port",bind='[::1]',ipv6only=1,reuseaddr,fork /dev/null &
+          pids+=($!)
+        fi
+        alive () { local p; for p in "''${pids[@]}"; do kill -0 "$p" 2>/dev/null || return 1; done; }
+        answers () {
+          (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null \
+            && { [ "$v6" != 6 ] || (exec 3<>"/dev/tcp/::1/$port") 2>/dev/null; }
+        }
+        armed="" n=0
+        while [ "$n" -lt 50 ] && alive; do
+          if answers && alive; then armed=1; break; fi
+          ${pkgs.coreutils}/bin/sleep 0.1
+          n=$((n + 1))
+        done
+        if [ -z "$armed" ]; then
+          kill $(jobs -p) 2>/dev/null
+          echo "host-loopback-canary: no listener on port $port" >&2
+          exit 1
+        fi
         wait -n
+        trap "" TERM INT
         kill $(jobs -p) 2>/dev/null
+        echo "host-loopback-canary: a listener on port $port ended''${slice:+ — stopping the launch ($slice)}" >&2
+        if [ -n "$ended" ]; then : > "$ended" 2>/dev/null || true; fi
+        if [ -n "$slice" ]; then
+          ${pkgs.systemd}/bin/systemctl --user stop --no-block "$slice" 2>/dev/null || true
+        fi
         exit 1
       '';
 
@@ -1002,6 +1036,10 @@
           fi
           if [ -n "$CANARY_UNIT" ]; then
             ${pkgs.systemd}/bin/systemctl --user stop "$CANARY_UNIT" 2>/dev/null || true
+            if [ -n "$INSTANCE_DIR" ] && [ -e "$INSTANCE_DIR/loopback-canary-ended" ]; then
+              echo "error: the canary on the host's loopback ended while the VM ran, so the launch was stopped: the guest's check that it cannot reach the host's loopback would have passed without it — see:" >&2
+              echo "       journalctl --user -u $CANARY_UNIT" >&2
+            fi
           fi
           # The summary report is the artifact that persists; the raw capture
           # goes unless the user asked to keep it.
@@ -1498,8 +1536,8 @@ EOF
           for _try in 1 2 3 4 5; do
             _p=$(( 49152 + RANDOM % 16384 ))
             _canary_taken "$_p" && continue
-            ${pkgs.systemd}/bin/systemd-run --user --unit="$CANARY_UNIT" --collect "''${_UNIT_PROPS[@]}" "$(describe "canary on the host's loopback, for the guest's check")" \
-              -- ${mkLoopbackCanary pkgs} "$_p" $_CANARY_V6
+            ${pkgs.systemd}/bin/systemd-run --user --unit="$CANARY_UNIT" --collect "''${_UNIT_PROPS[@]}" -p KillMode=mixed "$(describe "canary on the host's loopback, for the guest's check")" \
+              -- ${mkLoopbackCanary pkgs} "$_p" "''${_CANARY_V6:-4}" "$SLICE" "$INSTANCE_DIR/loopback-canary-ended"
             for i in $(seq 1 30); do
               if _canary_up "$_p"; then _CANARY_PORT=$_p; break; fi
               ${pkgs.systemd}/bin/systemctl --user is-active --quiet "$CANARY_UNIT" || break
@@ -2837,6 +2875,10 @@ EOF
         net-backend = import ./tests/net-backend.nix {
           inherit pkgs lib passtArgs passtNoHostLoopback;
           runner = self.packages.${system}.claude;
+        };
+        loopback-canary = import ./tests/loopback-canary.nix {
+          inherit pkgs;
+          canary = mkLoopbackCanary pkgs;
         };
         passt-host-loopback = import ./tests/passt-host-loopback.nix {
           inherit pkgs lib passtArgs passtNoHostLoopback;
