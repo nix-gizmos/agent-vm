@@ -224,7 +224,9 @@ pkgs.runCommand "vm-timeout" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite pkgs
   for _ in $(seq 1 100); do [ -e $TMPDIR/cap/started ] && break; sleep 0.1; done
   pcap=$(grep -o "file=[^,']*\.pcap" $TMPDIR/cap/qemu.sh | head -1); pcap=''${pcap#file=}
   head -c 2097152 /dev/zero > "$pcap"
-  for _ in $(seq 1 150); do grep -q object-del $TMPDIR/cap/qmp 2>/dev/null && break; sleep 0.1; done
+  # The watcher's word, which comes after the reply: the request is logged
+  # before it, and releasing then could end the watcher in between.
+  for _ in $(seq 1 150); do grep -q "EGRESS_PCAP_MAX: the capture has reached" $TMPDIR/cap/out 2>/dev/null && break; sleep 0.1; done
   touch $TMPDIR/cap-release; wait
   if grep -qF '{"execute":"object-del","arguments":{"id":"egress-dump"}}' $TMPDIR/cap/qmp \
      && grep -q "EGRESS_PCAP_MAX: the capture has reached 1 MiB and stops here" $TMPDIR/cap/out \
@@ -232,6 +234,16 @@ pkgs.runCommand "vm-timeout" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite pkgs
      && [ ! -e $TMPDIR/cap/powered-off ]; then
     ok "past EGRESS_PCAP_MAX the capture is taken off over QMP, the VM goes on, and the report says so"
   else bad "capture cap: qmp: $(cat $TMPDIR/cap/qmp 2>/dev/null)"; cat $TMPDIR/cap/out >&2; fi
+  launch gone EGRESS_POLICY=monitor EGRESS_PCAP_MAX=1 QMP_OBJECT_GONE=1 HOLD=$TMPDIR/gone-release &
+  for _ in $(seq 1 100); do [ -e $TMPDIR/gone/started ] && break; sleep 0.1; done
+  pcap=$(grep -o "file=[^,']*\.pcap" $TMPDIR/gone/qemu.sh | head -1); pcap=''${pcap#file=}
+  head -c 2097152 /dev/zero > "$pcap"
+  for _ in $(seq 1 150); do grep -q "EGRESS_PCAP_MAX: the capture has reached" $TMPDIR/gone/out 2>/dev/null && break; sleep 0.1; done
+  touch $TMPDIR/gone-release; wait
+  if [ "$(grep -c object-del $TMPDIR/gone/qmp)" = 1 ] \
+     && grep -q "the capture reached EGRESS_PCAP_MAX=1 MiB and was stopped there" $TMPDIR/gone/out; then
+    ok "...and a capture QMP no longer finds counts as taken off, once, with the report saying so"
+  else bad "capture gone: qmp: $(cat $TMPDIR/gone/qmp 2>/dev/null)"; cat $TMPDIR/gone/out >&2; fi
   launch uncapped EGRESS_POLICY=monitor HOLD=$TMPDIR/uncapped-release &
   for _ in $(seq 1 100); do [ -e $TMPDIR/uncapped/started ] && break; sleep 0.1; done
   sleep 6; touch $TMPDIR/uncapped-release; wait

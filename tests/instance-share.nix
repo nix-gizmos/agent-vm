@@ -165,7 +165,7 @@ pkgs.runCommand "instance-share" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite 
   outside=$(sed -n 's/^--socket-path=//p' $L/*.args | grep -v "^$D/" || true)
   [ "$(sed -n 's/^--socket-path=//p' $L/*.args | wc -l)" = 4 ] && [ -z "$outside" ] \
     && ok "all four daemon sockets (three virtiofsd, passt) are in the instance dir" || bad "daemon sockets outside it: $outside"
-  if grep -qF -- "-qmp unix:$D/qmp.sock," $L/qemu.sh && ! grep -qE '(^|[ :])claude-vm\.sock' $L/qemu.sh; then
+  if grep -qF -- "-qmp 'unix:$D/qmp.sock'," $L/qemu.sh && ! grep -qE '(^|[ :])claude-vm\.sock' $L/qemu.sh; then
     ok "QEMU's QMP socket is the instance dir's qmp.sock, not a relative claude-vm.sock"
   else bad "QMP socket not rewritten: $(grep -o -- '-qmp [^ ]*' $L/qemu.sh)"; fi
   [ -z "$(ls -A $TMPDIR/cwd)" ] && ok "nothing is written to the working directory" || bad "written to the working directory: $(ls -A $TMPDIR/cwd)"
@@ -258,7 +258,7 @@ pkgs.runCommand "instance-share" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite 
   grep -qF "env, nix DB snapshot; removed when the launch ends" $TMPDIR/second/out \
     && ok "...and its contract lists only what its guest share holds (no CA certs)" \
     || { bad "second launch's guest-share row is wrong:"; grep -A1 'guest share' $TMPDIR/second/out >&2; }
-  q1=$(grep -o -- '-qmp unix:[^,]*' $TMPDIR/first/qemu.sh); q2=$(grep -o -- '-qmp unix:[^,]*' $TMPDIR/second/qemu.sh)
+  q1=$(grep -o -- "-qmp 'unix:[^']*" $TMPDIR/first/qemu.sh); q2=$(grep -o -- "-qmp 'unix:[^']*" $TMPDIR/second/qemu.sh)
   [ -n "$q1" ] && [ "$q1" != "$q2" ] && ok "...and its own QMP socket" || bad "concurrent launches share a QMP socket: $q1"
   gone && ok "after both exit, nothing is left" || bad "left after both: $(left)"
 
@@ -450,8 +450,9 @@ pkgs.runCommand "instance-share" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite 
   launch sedchars AGENT_HOME="$H" XDG_RUNTIME_DIR="$RT2" ENABLE_CRI=docker
   L=$TMPDIR/sedchars
   if [ "$(cat $L/rc)" = 0 ] && grep -qF "file=$H-cri/cri-storage.img," $L/qemu.sh \
-     && grep -qF -- "-qmp unix:$RT2/claude-microvm/vms/" $L/qemu.sh; then
-    ok "a path with &, | or \\ reaches QEMU's command line as it is"
+     && grep -qF -- "-qmp 'unix:$RT2/claude-microvm/vms/" $L/qemu.sh \
+     && grep -qF -- "path=$RT2/claude-microvm/vms/" $L/qemu.sh; then
+    ok "a path with &, | or \\ reaches QEMU's command line as it is, quoted where microvm.nix left it bare"
   else bad "sed characters: rc $(cat $L/rc)"; grep -o -- "file=[^,]*cri-storage.img" $L/qemu.sh >&2; cat $L/out >&2; fi
   # What QEMU cannot take is refused before anything starts.
   H2="$TMPDIR/a,b"; mkdir -p "$H2"

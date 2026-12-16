@@ -83,7 +83,10 @@
           # QEMU's QMP socket: microvm.socket is a relative "<hostname>.sock",
           # which would land in whatever directory the launcher runs from, and
           # two launches from one directory would take it from each other.
-          -e "s|-qmp unix:@av:hostname@.sock,|-qmp unix:$(_sed_rep "$QMP_SOCK"),|g"
+          # microvm.nix leaves the argument unquoted (it is all characters the
+          # shell takes as they are), so the path is quoted here: an & or | in
+          # the runtime dir would otherwise be the shell's.
+          -e "s|-qmp unix:@av:hostname@.sock,|-qmp 'unix:$(_sed_rep "$QMP_SOCK")',|g"
           # Tighter seccomp than microvm.nix's plain `-sandbox on`: no obsolete
           # syscalls, no affinity or scheduler changes. spawn stays allowed:
           # the sealed netdev's guestfwd forks socat per guest connection.

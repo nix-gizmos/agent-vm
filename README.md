@@ -378,7 +378,7 @@ Agent state (sessions, credentials, settings) is stored in `$XDG_DATA_HOME/<agen
 AGENT_HOME=~/.my-agent-home make claude.run
 ```
 
-All of this is yours alone: the `<agent>-microvm` directory, each agent home the launcher makes, and the `-cri`, `-store` and `-egress` directories next to a home are `700`, and the disk images in them `600`. A launch tightens any of these that an older launcher left readable to others. An `AGENT_HOME` you name keeps the mode it has, so make it `700` yourself if others can log in to the machine.
+All of this is yours alone: the `<agent>-microvm` directory, each agent home the launcher makes, and the `-cri`, `-store` and `-egress` directories next to a home are `700`, and the disk images in them `600`. A launch tightens any of these that an older launcher left readable to others, and stops if it can't (one of them belongs to someone else). An `AGENT_HOME` you name keeps the mode it has, so make it `700` yourself if others can log in to the machine.
 
 The disk images and the VM's sockets go into QEMU's command line, which cannot take a `'`, a comma or a newline in a path: a launch whose `AGENT_HOME`, `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` has one is refused before anything starts. Any other character is fine.
 

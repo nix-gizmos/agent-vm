@@ -80,7 +80,9 @@
         # takes the capture off the netdev (QMP object-del, which closes the
         # file whole): the VM goes on, the capture holds what came before, and
         # capture-capped in the instance dir tells the report to say so. A
-        # QMP that does not answer is tried again at the next look.
+        # QMP that does not answer is tried again at the next look; one that
+        # says the capture is not there any more answers an earlier try
+        # whose reply was lost.
         _CAPTURE_PID=""
         if [ "$EGRESS_POLICY" = monitor ] || [ "$EGRESS_POLICY" = alert ]; then
           (
@@ -97,7 +99,7 @@
                 _r="$(printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"object-del","arguments":{"id":"egress-dump"}}' \
                       | @av:socat@/bin/socat -t 2 - "UNIX-CONNECT:$QMP_SOCK" 2>/dev/null &
                       wait "$!")" || _r=""
-                if [ "$(grep -c '"return"' <<< "$_r")" -ge 2 ]; then
+                if [ "$(grep -c '"return"' <<< "$_r")" -ge 2 ] || grep -qF "'egress-dump' not found" <<< "$_r"; then
                   echo "$_sz" > "$INSTANCE_DIR/capture-capped"
                   echo "EGRESS_PCAP_MAX: the capture has reached $EGRESS_PCAP_MAX MiB and stops here; the VM goes on" >&2
                   exit 0
@@ -136,7 +138,7 @@
           mkfifo -m 600 "$_WINSIZE.in"
           ln -s /dev/null "$_WINSIZE.out"
           _SED_ARGS+=(
-            -e "s|-device 'virtconsole,chardev=stdio'|& -chardev 'pipe,id=winsize,path=$_WINSIZE' -device 'virtserialport,chardev=winsize,name=org.agentvm.winsize'|"
+            -e "s|-device 'virtconsole,chardev=stdio'|& -chardev 'pipe,id=winsize,path=$(_sed_rep "$_WINSIZE")' -device 'virtserialport,chardev=winsize,name=org.agentvm.winsize'|"
           )
           exec {_TTY_FD}<&0
           (

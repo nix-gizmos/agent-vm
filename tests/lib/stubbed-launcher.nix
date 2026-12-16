@@ -130,7 +130,7 @@ rec {
   # power button or quit — the button is ignored with QMP_IGNORE_POWERDOWN=1,
   # as by a guest that does not react to it. Each command goes to $LOG/qmp.
   if [ -n "''${QMP:-}" ]; then
-    qmp=$(grep -o -- '-qmp unix:[^,]*' "$LOG/qemu.sh" | head -1); qmp="''${qmp#-qmp unix:}"
+    qmp=$(grep -o -- "-qmp 'unix:[^']*" "$LOG/qemu.sh" | head -1); qmp="''${qmp#"-qmp 'unix:"}"
     ${pkgs.socat}/bin/socat UNIX-LISTEN:"$qmp",fork EXEC:"$STUBS/qmp" &
     listener=$!
   fi
@@ -147,6 +147,11 @@ rec {
   echo '{"QMP": {"version": {}, "capabilities": []}}'
   while IFS= read -r line; do
     echo "$line" >> "$LOG/qmp"
+    # QMP_OBJECT_GONE=1: object-del finds nothing, as when an earlier one
+    # took the object off and its reply was lost.
+    case "$line" in *object-del*) if [ -n "''${QMP_OBJECT_GONE:-}" ]; then
+      echo "{\"error\": {\"class\": \"GenericError\", \"desc\": \"object 'egress-dump' not found\"}}"; continue
+    fi ;; esac
     echo '{"return": {}}'
     case "$line" in
       *system_powerdown*) [ -n "''${QMP_IGNORE_POWERDOWN:-}" ] || touch "$LOG/powered-off" ;;

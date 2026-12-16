@@ -6,9 +6,13 @@
         # dir what the guest sent. Directories are made 700, and tightened
         # if an older launcher left them 0755; the data dir that holds the
         # default homes first, which covers everything in it. An AGENT_HOME
-        # the user names keeps the mode it has; one made here is 700.
+        # the user names keeps the mode it has; one made here is 700. A path
+        # here that can't be made so (one the user doesn't own) stops the
+        # launch: what it would write there is no less private for that.
         _private () { # mode, path
-          chmod "$1" -- "$2" 2>/dev/null || echo "warning: cannot make $2 the user's alone (chmod $1)" >&2
+          chmod "$1" -- "$2" 2>/dev/null && return 0
+          echo "error: cannot make $2 the user's alone (chmod $1): is it someone else's?" >&2
+          exit 1
         }
         _private_dir () { # path: its parents as the umask has them
           mkdir -p -- "$(dirname -- "$1")"
