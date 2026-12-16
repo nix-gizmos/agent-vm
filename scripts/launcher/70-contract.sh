@@ -215,7 +215,9 @@
             read -r -p "press Enter to boot, or c and Enter to configure (NO_PAUSE=1 to skip this) … " _ans || _ans=""
             case "$_ans" in
               c|C)
-                if _configure; then
+                if [ -z "${_MICROVM_ENV0_FD:-}" ]; then
+                  echo "configure is not available: the launcher could not keep the environment it started with (no temporary file)" >&2
+                elif _configure; then
                   echo "starting over with the new settings" >&2
                   cleanup
                   trap - EXIT
@@ -228,6 +230,12 @@
               *) break ;;
             esac
           done
+        fi
+        # The start's environment is for starting over at the pause, which
+        # is past: nothing after this, QEMU least of all, gets it.
+        if [ -n "${_MICROVM_ENV0_FD:-}" ]; then
+          exec {_MICROVM_ENV0_FD}<&-
+          unset _MICROVM_ENV0_FD
         fi
 
         # The launch record, as of boot. Names only, never values, as in the

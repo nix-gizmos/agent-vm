@@ -37,33 +37,37 @@
         # replaced, any others for it dropped, every other line kept; a new
         # key at the end, an empty value removes it. Replaced whole, with
         # the file's mode (600 for a new one).
+        # 0 saved; 1 not, the file as it was. The new file is put in place
+        # only once it is whole: a write that fails (a full disk, say) is
+        # thrown away.
         _cfg_save () { # file, name, value
           local f="$1" tmp
-          ( umask 077; mkdir -p -- "$(dirname -- "$f")" )
-          tmp="$(mktemp "$f.XXXXXX")"
+          ( umask 077; mkdir -p -- "$(dirname -- "$f")" ) || return 1
+          tmp="$(mktemp "$f.XXXXXX")" || return 1
           if [ -f "$f" ]; then
-            chmod --reference="$f" -- "$tmp"
-            K="$2" L="$2=$3" @av:gawk@/bin/awk '
+            chmod --reference="$f" -- "$tmp" \
+            && K="$2" L="$2=$3" @av:gawk@/bin/awk '
               { line = $0; sub(/^[[:space:]]+/, "", line) }
               index(line, ENVIRON["K"]) == 1 && substr(line, length(ENVIRON["K"]) + 1) ~ /^[[:space:]]*=/ {
                 if (!done && ENVIRON["L"] !~ /=$/) print ENVIRON["L"]
                 done = 1; next
               }
               { print }
-              END { if (!done && ENVIRON["L"] !~ /=$/) print ENVIRON["L"] }' "$f" > "$tmp"
+              END { if (!done && ENVIRON["L"] !~ /=$/) print ENVIRON["L"] }' "$f" > "$tmp" \
+            || { rm -f -- "$tmp"; return 1; }
           elif [ -n "$3" ]; then
-            printf '%s=%s\n' "$2" "$3" > "$tmp"
+            printf '%s=%s\n' "$2" "$3" > "$tmp" || { rm -f -- "$tmp"; return 1; }
           else
             rm -f -- "$tmp"; return 0
           fi
-          mv -f -- "$tmp" "$f"
+          mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
         }
         # The menu. 0: changes made (in a file, or in _UI_ENV for this launch
         # only), start over; 1: nothing to change, back to the pause.
         _configure () {
           local pick k v dest
           local -A ch=()
-          local -a order=() items dests env_wins=()
+          local -a order=() items dests env_wins=() saved=()
           _UI_ENV=()
           while :; do
             items=()
@@ -95,8 +99,16 @@
             "save to "*) dest="$_CFG_ROOT/.agent-vm.conf" ;;
             *) return 1 ;;
           esac
+          # A save that fails stops there. What was saved before it is in
+          # the file, so the launch still starts over, to show it.
           for k in "${order[@]}"; do
-            _cfg_save "$dest" "$k" "${ch[$k]}"
+            if ! _cfg_save "$dest" "$k" "${ch[$k]}"; then
+              echo "error: cannot save $k to $(_cfg_tilde "$dest"); it is as it was" >&2
+              if [ "${#saved[@]}" -eq 0 ]; then return 1; fi
+              echo "saved before it: ${saved[*]}" >&2
+              return 0
+            fi
+            saved+=("$k")
             if [ "${_CFG_ORIGIN[$k]:-}" = environment ]; then env_wins+=("$k"); fi
           done
           echo "saved to $(_cfg_tilde "$dest"): ${order[*]}" >&2
@@ -105,13 +117,15 @@
           fi
           return 0
         }
-        # Start over: this launcher, as it was started — its environment,
-        # directory and arguments, kept by 05-config.sh before anything else
-        # — plus NAME=value for this launch only. The caller has stopped what
-        # this launch started.
+        # Start over: this launcher, as it was started — its environment
+        # (read from the descriptor 05-config.sh keeps it on, never passed
+        # as an argument: it holds the API keys), directory and arguments —
+        # plus NAME=value for this launch only, which are settings, never
+        # secrets. The caller has stopped what this launch started.
         _relaunch () { # NAME=value …
           exec env -i @av:bash@/bin/bash -c '
-            eval "$1"; cd -- "$2" || exit 1; shift 2
+            _e="$(< "/dev/fd/$1")" || exit 1; eval "exec $1<&-"
+            eval "$_e" || exit 1; unset _e; cd -- "$2" || exit 1; shift 2
             while [ "$1" != -- ]; do export "$1"; shift; done; shift
-            exec "$@"' microvm-relaunch "$_MICROVM_ENV0" "$_MICROVM_PWD0" "$@" -- "$_MICROVM_ARGV0" ${_MICROVM_ARGS+"${_MICROVM_ARGS[@]}"}
+            exec "$@"' microvm-relaunch "$_MICROVM_ENV0_FD" "$_MICROVM_PWD0" "$@" -- "$_MICROVM_ARGV0" ${_MICROVM_ARGS+"${_MICROVM_ARGS[@]}"}
         }

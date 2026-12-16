@@ -59,6 +59,12 @@ pkgs.runCommand "configure" { } ''
   [ "$(stat -c %a "$TMPDIR/new/dir/conf")" = 600 ] && [ "$(cat "$TMPDIR/new/dir/conf")" = VM_MEM=1024 ] && ok "a new file, owner-only" || bad "new file: $(stat -c %a "$TMPDIR/new/dir/conf")"
   _cfg_save "$TMPDIR/none" VM_MEM ""
   [ ! -e "$TMPDIR/none" ] && ok "nothing to save, no file" || bad "an empty file was made"
+  # A rewrite that fails leaves the file as it was, and no temporary file.
+  printf '%s\n' "# as it was" VM_MEM=1 > "$TMPDIR/ro"; chmod 200 "$TMPDIR/ro"
+  if _cfg_save "$TMPDIR/ro" VM_MEM 2 2>/dev/null; then bad "a failed rewrite reported saved"; fi
+  chmod 600 "$TMPDIR/ro"
+  [ "$(cat "$TMPDIR/ro")" = "$(printf '%s\n' "# as it was" VM_MEM=1)" ] && [ -z "$(ls "$TMPDIR" | grep '^ro\.')" ] \
+    && ok "a failed rewrite: the file as it was, no temporary file" || bad "after a failed rewrite: $(cat "$TMPDIR/ro"); $(ls "$TMPDIR")"
 
   # To the user file.
   answers EGRESS_POLICY enforce done "save to ~/.config"
@@ -76,6 +82,21 @@ pkgs.runCommand "configure" { } ''
   _configure 2> "$TMPDIR/err" || bad "_configure: $(cat "$TMPDIR/err")"
   [ "''${_UI_ENV[*]}" = "VM_MEM=4096 VM_TIMEOUT=2h" ] && ok "this launch only: as environment" || bad "_UI_ENV: ''${_UI_ENV[*]}"
   grep -q "VM_MEM takes a whole number" "$TMPDIR/err" && ok "a bad number is refused" || bad "no refusal: $(cat "$TMPDIR/err")"
+  # A save that fails: nothing saved, back to the pause; the first saved
+  # and the second not, start over to show it.
+  mkdir "$TMPDIR/locked"; chmod 500 "$TMPDIR/locked"
+  _CFG_USER="$TMPDIR/locked/config"
+  answers VM_MEM 4096 done "save to"
+  if _configure 2> "$TMPDIR/err"; then bad "a failed save, yet a start over"; else ok "a failed save: back to the pause"; fi
+  grep -q "cannot save VM_MEM to $TMPDIR/locked/config; it is as it was" "$TMPDIR/err" && ok "the failed save is named" || bad "no error: $(cat "$TMPDIR/err")"
+  _CFG_USER="$HOME/.config/agent-vm/config"
+  eval "$(declare -f _cfg_save | sed '1s/_cfg_save/_cfg_save_real/')"
+  _cfg_save () { [ "$2" != VM_VCPU ] || return 1; _cfg_save_real "$@"; }
+  answers VM_MEM 2048 VM_VCPU 4 done "save to ~/.config"
+  if _configure 2> "$TMPDIR/err"; then ok "a save that fails after one that did not: start over"; else bad "partial save: back to the pause"; fi
+  grep -q "saved before it: VM_MEM" "$TMPDIR/err" && grep -q '^VM_MEM=2048$' "$_CFG_USER" && ! grep -q VM_VCPU "$_CFG_USER" \
+    && ok "...which says what was saved" || bad "partial save: $(cat "$TMPDIR/err"); $(cat "$_CFG_USER")"
+  eval "$(declare -f _cfg_save_real | sed '1s/_cfg_save_real/_cfg_save/')"
   # Nothing changed, or cancelled: back to the pause.
   answers done
   if _configure 2>/dev/null; then bad "nothing changed, yet a start over"; else ok "nothing changed: back to the pause"; fi
@@ -90,12 +111,21 @@ pkgs.runCommand "configure" { } ''
   EOF
   chmod +x "$TMPDIR/launcher"
   mkdir "$TMPDIR/start"
-  _MICROVM_ENV0="$(cd "$TMPDIR/start" && env -i PATH="$PATH" FIRST='a b' ${pkgs.bash}/bin/bash -c 'export -p')"
+  # As 05-config.sh keeps it: in a removed file, open on a descriptor.
+  (cd "$TMPDIR/start" && env -i PATH="$PATH" FIRST='a b' SECRET_KEY=s3cr3t-value ${pkgs.bash}/bin/bash -c 'export -p') > "$TMPDIR/env0"
+  exec {_MICROVM_ENV0_FD}<"$TMPDIR/env0"; rm "$TMPDIR/env0"
   _MICROVM_PWD0="$TMPDIR/start"
   _MICROVM_ARGV0="$TMPDIR/launcher"
   _MICROVM_ARGS=(--trust "x y")
   got="$(export LATER=set; _relaunch VM_MEM=4096)"
   [ "$got" = "pwd=$TMPDIR/start args=--trust x y FIRST=a b LATER= VM_MEM=4096" ] && ok "a fresh start, as first started" || bad "relaunched: $got"
+  # The start's environment is never an argument: every exec on the way,
+  # traced, has none of it in its argument list.
+  ${pkgs.strace}/bin/strace -f -qq -s 65536 -e trace=execve -o "$TMPDIR/trace" \
+    ${pkgs.bash}/bin/bash -c "$(declare -f _relaunch); $(declare -p _MICROVM_ENV0_FD _MICROVM_PWD0 _MICROVM_ARGV0 _MICROVM_ARGS); _relaunch VM_MEM=4096" > /dev/null
+  grep -q execve "$TMPDIR/trace" && ! grep -q s3cr3t-value "$TMPDIR/trace" \
+    && ok "the start's environment is in no exec's arguments" || bad "in an exec's arguments: $(grep s3cr3t "$TMPDIR/trace" | head -c 300)"
+  exec {_MICROVM_ENV0_FD}<&-
 
   [ "$fail" = 0 ] && touch $out
 ''
