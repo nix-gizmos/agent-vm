@@ -14,7 +14,9 @@
 #     QMP, and promptly: the watcher does not outlive it;
 #   - the limit holds with the launcher killed outright;
 #   - the contract and instance.json carry it; a malformed value is refused
-#     before any daemon starts.
+#     before any daemon starts;
+#   - the capture's cap in monitor/alert (EGRESS_PCAP_MAX), a watcher too:
+#     past it the capture is taken off over QMP and the report says so.
 { pkgs, lib, runner }:
 
 let
@@ -214,6 +216,27 @@ pkgs.runCommand "vm-timeout" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite pkgs
   launch zeros VM_TIMEOUT=010 VM_TIMEOUT_GRACE=2m HOLD=$TMPDIR/release
   [ "$(jq -c .timeout $TMPDIR/zeros/instance.json)" = '{"seconds":10,"graceSeconds":120}' ] \
     && ok "010 is ten seconds, 2m is 120" || bad "parsed as $(jq -c .timeout $TMPDIR/zeros/instance.json)"
+
+  # --- the capture's cap (EGRESS_PCAP_MAX), a watcher too ---------------------------
+  # Past the cap the capture is taken off the netdev over QMP, the VM goes on,
+  # and the report says traffic after it is missing. Under it, nothing is sent.
+  launch cap EGRESS_POLICY=monitor EGRESS_PCAP_MAX=1 HOLD=$TMPDIR/cap-release &
+  for _ in $(seq 1 100); do [ -e $TMPDIR/cap/started ] && break; sleep 0.1; done
+  pcap=$(grep -o "file=[^,']*\.pcap" $TMPDIR/cap/qemu.sh | head -1); pcap=''${pcap#file=}
+  head -c 2097152 /dev/zero > "$pcap"
+  for _ in $(seq 1 150); do grep -q object-del $TMPDIR/cap/qmp 2>/dev/null && break; sleep 0.1; done
+  touch $TMPDIR/cap-release; wait
+  if grep -qF '{"execute":"object-del","arguments":{"id":"egress-dump"}}' $TMPDIR/cap/qmp \
+     && grep -q "EGRESS_PCAP_MAX: the capture has reached 1 MiB and stops here" $TMPDIR/cap/out \
+     && grep -q "the capture reached EGRESS_PCAP_MAX=1 MiB and was stopped there" $TMPDIR/cap/out \
+     && [ ! -e $TMPDIR/cap/powered-off ]; then
+    ok "past EGRESS_PCAP_MAX the capture is taken off over QMP, the VM goes on, and the report says so"
+  else bad "capture cap: qmp: $(cat $TMPDIR/cap/qmp 2>/dev/null)"; cat $TMPDIR/cap/out >&2; fi
+  launch uncapped EGRESS_POLICY=monitor HOLD=$TMPDIR/uncapped-release &
+  for _ in $(seq 1 100); do [ -e $TMPDIR/uncapped/started ] && break; sleep 0.1; done
+  sleep 6; touch $TMPDIR/uncapped-release; wait
+  ! grep -q object-del $TMPDIR/uncapped/qmp 2>/dev/null && ! grep -q "EGRESS_PCAP_MAX" $TMPDIR/uncapped/out \
+    && ok "...and under it, nothing is sent and nothing said" || bad "uncapped: qmp: $(cat $TMPDIR/uncapped/qmp 2>/dev/null)"
 
   [ "$fail" -eq 0 ] || exit 1
   touch $out

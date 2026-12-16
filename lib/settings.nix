@@ -220,6 +220,10 @@ let
       docDefault = "(unset)";
       help = "1 keeps the raw capture after the report is written.";
       doc = "Set to `1` to keep the raw capture after the summary is written; by default it is deleted and only the report persists"; }
+    { name = "EGRESS_PCAP_MAX"; type = "int"; min = 1; maxDigits = 7; unit = "MiB"; default = "1024"; sources = "any";
+      modes = { "in" = [ "monitor" "alert" ]; outside = "warn"; };
+      help = "The capture's cap, in MiB: past it, the capture stops and the report says so.";
+      doc = "The most the capture in `monitor`/`alert` may take on the host's disk, in MiB. Once it is reached, the capture stops (the VM goes on), and the report says that traffic after it is not in it"; }
     { name = "EGRESS_PCAP_MAXLEN"; type = "int"; min = 1; maxDigits = 9; sources = "any";
       modes = { "in" = [ "monitor" "alert" ]; outside = "warn"; };
       docDefault = "`4096`";

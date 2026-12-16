@@ -275,7 +275,7 @@
         # nor waits twice.
         _end_watchers() {
           local _p
-          for _p in "${_WINSIZE_PID:-}" "${_TIMEOUT_PID:-}"; do
+          for _p in "${_WINSIZE_PID:-}" "${_TIMEOUT_PID:-}" "${_CAPTURE_PID:-}"; do
             if [ -n "$_p" ]; then kill "$_p" 2>/dev/null || true; fi
           done
           # Each forgotten the moment it has been waited for: a hangup during
@@ -288,6 +288,10 @@
           if [ -n "${_TIMEOUT_PID:-}" ]; then
             wait "$_TIMEOUT_PID" 2>/dev/null || true
             _TIMEOUT_PID=""
+          fi
+          if [ -n "${_CAPTURE_PID:-}" ]; then
+            wait "$_CAPTURE_PID" 2>/dev/null || true
+            _CAPTURE_PID=""
           fi
         }
         cleanup() {
