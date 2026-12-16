@@ -58,13 +58,13 @@ let
     {
       # flock is one VM's; two VMs on one agent home take turns by mkdir on it.
       name = "the seeding also takes the lock on the agent home, between VMs, and gives it back";
-      ok = lib.hasInfix ''mkdir "$_seed_lock"'' seedRegion && lib.hasInfix ''rmdir -- "$_seed_lock"'' seedRegion;
+      ok = lib.hasInfix ''mv -fT -- "$_seed_new" "$_seed_lock"'' seedRegion && lib.hasInfix ''rmdir -- "$_seed_lock"'' seedRegion;
     }
     {
       # A shell that has not got it seeds nothing, and gives back only its own.
       name = "the seeding runs only with the agent home's lock held, and releases only its own";
       ok = lib.hasInfix ''if [ -n "$_seed_held" ]; then'' seedRegion
-        && lib.hasInfix ''[ "$(cat "$_seed_lock/owner" 2>/dev/null)" = "$_seed_tok" ]'' seedRegion;
+        && lib.hasInfix ''rm -f -- "$_seed_lock/owner.$_seed_tok"; rmdir -- "$_seed_lock"'' seedRegion;
     }
     {
       name = "no CLAUDE.md write happens outside a lock region";
@@ -90,6 +90,8 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import shlex
+
     # A name -> 1/0 mapping, not a list of records: the driver type-checks the
     # script as Python, where JSON `true` is undefined and a dict of mixed
     # value types makes every lookup `str | int`.
@@ -151,16 +153,27 @@ pkgs.testers.runNixOSTest {
             assert n == 1, f"after a stale lock: {m} appears {n} times, expected 1"
         machine.fail(f"test -e {home}/.microvm-seed.lock")
 
-    # ...and so is one left by a VM that died while taking a lock over.
-    with subtest("a takeover lock left by a VM that died is cleared"):
+    # ...by its owner file, and a fresh owner file in it is a lock made since,
+    # which stays.
+    with subtest("a stale owner file is taken over"):
         home = "/tmp/stale2"
         machine.succeed(
-            f"mkdir -p {home}/.claude {home}/.microvm-seed.lock {home}/.microvm-seed.lock.takeover"
-            f" && touch -d '2 minutes ago' {home}/.microvm-seed.lock {home}/.microvm-seed.lock.takeover")
+            f"mkdir -p {home}/.claude {home}/.microvm-seed.lock && touch -d '2 minutes ago' {home}/.microvm-seed.lock/owner.dead")
         seed(home, 1)
         for m, n in counts(home).items():
-            assert n == 1, f"after a stale takeover lock: {m} appears {n} times, expected 1"
-        machine.fail(f"test -e {home}/.microvm-seed.lock || test -e {home}/.microvm-seed.lock.takeover")
+            assert n == 1, f"after a stale owner: {m} appears {n} times, expected 1"
+        machine.fail(f"test -e {home}/.microvm-seed.lock")
+        machine.fail(f"ls -d {home}/.microvm-seed.lock.* 2>/dev/null | grep .")
+
+    # The release when the lock was taken over and someone else's is in its
+    # place: the shell's own owner file is not there, and rmdir finds the
+    # other's lock not empty. Run as the region runs it.
+    with subtest("a release does not remove a lock that is someone else's now"):
+        home = "/tmp/replaced"
+        machine.succeed(f"mkdir -p {home}/.microvm-seed.lock && : > {home}/.microvm-seed.lock/owner.other")
+        rel = machine.succeed("grep -F 'rm -f -- \"$_seed_lock/owner.$_seed_tok\"' ${seedScript}").strip()
+        machine.succeed(f"_seed_lock={home}/.microvm-seed.lock _seed_tok=mine bash -c {shlex.quote(rel)}")
+        machine.succeed(f"test -e {home}/.microvm-seed.lock/owner.other")
 
     # A lock another VM holds and keeps fresh, past the wait: this shell seeds
     # nothing, says so, and leaves the other's lock alone.
@@ -168,14 +181,15 @@ pkgs.testers.runNixOSTest {
         home = "/tmp/foreign"
         machine.succeed(
             f"mkdir -p {home}/.claude {home}/.microvm-seed.lock && : > {home}/.claude/CLAUDE.md"
-            f" && echo other > {home}/.microvm-seed.lock/owner")
+            f" && : > {home}/.microvm-seed.lock/owner.other")
         machine.succeed(
-            f"(while [ ! -e /tmp/foreign-done ]; do touch {home}/.microvm-seed.lock; sleep 5; done) >/dev/null 2>&1 &"
+            f"(while [ ! -e /tmp/foreign-done ]; do touch {home}/.microvm-seed.lock/owner.other; sleep 5; done) >/dev/null 2>&1 &"
             f" HOME={home} XDG_RUNTIME_DIR=$(mktemp -d) bash ${seedScript} >/dev/null 2>/tmp/foreign-err;"
             " touch /tmp/foreign-done")
         assert machine.succeed(f"wc -c < {home}/.claude/CLAUDE.md").strip() == "0", "seeded without the lock"
         machine.succeed("grep -q 'seed lock .* was not free within 90 s' /tmp/foreign-err")
-        assert machine.succeed(f"cat {home}/.microvm-seed.lock/owner").strip() == "other"
+        machine.succeed(f"test -e {home}/.microvm-seed.lock/owner.other")
+        machine.fail(f"ls -d {home}/.microvm-seed.lock.* 2>/dev/null | grep .")
 
     # A fresh agent home has no ~/.claude until the agent's own shellInit makes
     # it. A block guarded on the directory and placed before that init was
