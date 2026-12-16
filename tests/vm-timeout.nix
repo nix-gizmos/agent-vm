@@ -248,21 +248,31 @@ pkgs.runCommand "vm-timeout" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite pkgs
      && grep -q "the capture reached EGRESS_PCAP_MAX=1 MiB and was stopped there" $TMPDIR/gone/out; then
     ok "...and a capture QMP no longer finds counts as taken off, once, with the report saying so (QMP under a path with a colon)"
   else bad "capture gone: qmp: $(cat $TMPDIR/gone/qmp 2>/dev/null)"; cat $TMPDIR/gone/out >&2; fi
-  # Under the cap for two of the watcher's looks, then past it: that the
-  # watcher acts then shows it was looking all along, and saw the size under.
+  # Under the cap through looks of the watcher's that began after the write,
+  # then past it. The watcher sleeps five seconds after each look (the only
+  # `sleep 5` running here): one that was not there when the file was
+  # written is a look at it, done. Two of them, and nothing sent.
+  sleeps () { # a process may be gone by the time it is read
+    for p in /proc/[0-9]*; do
+      if [ "$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" = "sleep 5 " ]; then echo "''${p#/proc/}"; fi
+    done; }
   launch uncapped EGRESS_POLICY=monitor EGRESS_PCAP_MAX=1 HOLD=$TMPDIR/uncapped-release &
   for _ in $(seq 1 100); do [ -e $TMPDIR/uncapped/started ] && break; sleep 0.1; done
   pcap=$(grep -o "file=[^,']*\.pcap" $TMPDIR/uncapped/qemu.sh | head -1); pcap=''${pcap#file=}
   head -c 524288 /dev/zero > "$pcap"
-  sleep 11
+  before=" $(sleeps | tr '\n' ' ')" looks=0
+  for _ in $(seq 1 150); do
+    for p in $(sleeps); do case "$before" in *" $p "*) ;; *) looks=$((looks + 1)); before="$before$p " ;; esac; done
+    [ "$looks" -ge 2 ] && break; sleep 0.1
+  done
   under_qmp=$(grep -c object-del $TMPDIR/uncapped/qmp 2>/dev/null || true)
   under_out=$(grep -c "the capture has reached" $TMPDIR/uncapped/out || true)
   head -c 2097152 /dev/zero > "$pcap"
   for _ in $(seq 1 150); do grep -q "EGRESS_PCAP_MAX: the capture has reached" $TMPDIR/uncapped/out 2>/dev/null && break; sleep 0.1; done
   touch $TMPDIR/uncapped-release; wait
-  if [ "''${under_qmp:-0}" = 0 ] && [ "$under_out" = 0 ] && grep -q "EGRESS_PCAP_MAX: the capture has reached" $TMPDIR/uncapped/out; then
-    ok "...and under it, for two looks of the watcher, nothing is sent and nothing said"
-  else bad "under the cap: object-del $under_qmp, said $under_out; qmp: $(cat $TMPDIR/uncapped/qmp 2>/dev/null)"; fi
+  if [ "$looks" -ge 2 ] && [ "''${under_qmp:-0}" = 0 ] && [ "$under_out" = 0 ] && grep -q "EGRESS_PCAP_MAX: the capture has reached" $TMPDIR/uncapped/out; then
+    ok "...and under it, through two of the watcher's looks at the file, nothing is sent and nothing said"
+  else bad "under the cap: $looks look(s), object-del $under_qmp, said $under_out; qmp: $(cat $TMPDIR/uncapped/qmp 2>/dev/null)"; fi
 
   [ "$fail" -eq 0 ] || exit 1
   touch $out
