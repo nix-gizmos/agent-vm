@@ -223,7 +223,7 @@ let
     { name = "EGRESS_PCAP_MAX"; type = "int"; min = 1; maxDigits = 7; unit = "MiB"; default = "1024"; sources = "any";
       modes = { "in" = [ "monitor" "alert" ]; outside = "warn"; };
       help = "The capture's cap, in MiB: past it, the capture stops and the report says so.";
-      doc = "The most the capture in `monitor`/`alert` may take on the host's disk, in MiB. Once it is reached, the capture stops (the VM goes on), and the report says that traffic after it is not in it"; }
+      doc = "The size, in MiB, at which the capture in `monitor`/`alert` is stopped (the VM goes on), with the report saying that traffic after it is not in it. A threshold looked at every five seconds, not a quota: the capture can pass it by what the guest sends in that time"; }
     { name = "EGRESS_PCAP_MAXLEN"; type = "int"; min = 1; maxDigits = 9; sources = "any";
       modes = { "in" = [ "monitor" "alert" ]; outside = "warn"; };
       docDefault = "`4096`";

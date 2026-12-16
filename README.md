@@ -947,8 +947,11 @@ to ~1.8 KiB, and SNI extraction needs the whole thing — while bulk transfers
 and the raw capture is deleted — set `EGRESS_KEEP_PCAP=1` to keep it.
 
 The capture grows with the guest's traffic, on the host's disk, for as long as
-the session runs: at `EGRESS_PCAP_MAX` (default 1024 MiB) it stops, the VM
-goes on, and the report says that traffic after that point is not in it.
+the session runs: once it has reached `EGRESS_PCAP_MAX` (default 1024 MiB)
+it is stopped, the VM goes on, and the report says that traffic after that
+point is not in it. The size is looked at every five seconds, so the capture
+can end up past the cap by what the guest sent in between: a threshold, not
+a quota.
 Nothing caps what the guest writes to its shares, though: `/work` and the
 agent home are host directories, with the host filesystem's free space and
 quotas, if it has any, as their only limit.
@@ -1474,7 +1477,7 @@ protection there, is refused.
 | `EGRESS_ENDPOINTS` | JSON file of user-defined credentialed endpoints for `shadow`/`enforce` — a forge, a registry, an internal API: the credential stays with the proxy on the host, the guest gets `EGRESS_ENDPOINT_<NAME>_URL`, and `git: true` routes the forge's git URLs there. Refused in the other modes. See [User-defined endpoints](#user-defined-endpoints-egress_endpoints) | (none) | no |
 | `EGRESS_BUILTIN_TUNNEL` | `open` or `closed`: the `CONNECT` tunnel to the built-in model endpoints' hosts in `shadow`/`enforce`. Closed, a token of the guest's own reaches only the endpoint's paths and budget in `enforce` (`shadow` records the tunnel and lets it through). Unset, Claude's (`api.anthropic.com`) is closed and Gemini's and Codex's are open; `open` restores the tunnel, e.g. for claude.ai connectors. See [Sealed modes](#sealed-modes-shadow-and-enforce) | (per endpoint) | yes |
 | `EGRESS_KEEP_PCAP` | Set to `1` to keep the raw capture after the summary is written; by default it is deleted and only the report persists | (unset) | yes |
-| `EGRESS_PCAP_MAX` | The most the capture in `monitor`/`alert` may take on the host's disk, in MiB. Once it is reached, the capture stops (the VM goes on), and the report says that traffic after it is not in it | `1024` | yes |
+| `EGRESS_PCAP_MAX` | The size, in MiB, at which the capture in `monitor`/`alert` is stopped (the VM goes on), with the report saying that traffic after it is not in it. A threshold looked at every five seconds, not a quota: the capture can pass it by what the guest sends in that time | `1024` | yes |
 | `EGRESS_PCAP_MAXLEN` | Captured bytes per packet in `monitor`/`alert` | `4096` | yes |
 | `EXTRA_ENV` | Extra environment variables to forward into the VM, comma-separated. `FOO=bar` assigns a literal value; a bare `FOO` forwards `$FOO` from the host environment (keeps secrets off the command line). | (none) | literal values only |
 | `PROFILE` | A profile: `develop` or `audit`, built in, or the path of a profile file. Its settings fill those no other layer sets; `.agent-vm.conf` may name a built-in one only — see [Profiles](#profiles) | (none) | yes |

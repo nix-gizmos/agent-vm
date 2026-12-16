@@ -91,13 +91,17 @@
             if [ -n "${_EPHEMERAL_LOCK_FD:-}" ]; then exec {_EPHEMERAL_LOCK_FD}<&-; fi
             trap 'trap "" TERM HUP; for _j in $(jobs -p); do kill "$_j" 2>/dev/null || true; done; wait; exit 0' TERM HUP
             _max=$((10#$EGRESS_PCAP_MAX * 1048576))
+            # socat reads its own syntax in an address (a : separates
+            # parameters, ! and brackets mean more), so the path is escaped
+            # for it: a backslash before anything but [[:alnum:]/._-].
+            _qmp_addr="UNIX-CONNECT:$(printf '%s' "$QMP_SOCK" | @av:gnused@/bin/sed -e 's/[^[:alnum:]/._-]/\\&/g')"
             while :; do
               [ -e "$INSTANCE_DIR/lock" ] || exit 0
               if @av:util-linux@/bin/flock -n "$INSTANCE_DIR/lock" true 2>/dev/null; then exit 0; fi
               _sz="$(stat -c %s -- "$EGRESS_PCAP" 2>/dev/null || echo 0)"
               if [ "$_sz" -ge "$_max" ]; then
                 _r="$(printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"object-del","arguments":{"id":"egress-dump"}}' \
-                      | @av:socat@/bin/socat -t 2 - "UNIX-CONNECT:$QMP_SOCK" 2>/dev/null &
+                      | @av:socat@/bin/socat -t 2 - "$_qmp_addr" 2>/dev/null &
                       wait "$!")" || _r=""
                 if [ "$(grep -c '"return"' <<< "$_r")" -ge 2 ] || grep -qF "'egress-dump' not found" <<< "$_r"; then
                   echo "$_sz" > "$INSTANCE_DIR/capture-capped"

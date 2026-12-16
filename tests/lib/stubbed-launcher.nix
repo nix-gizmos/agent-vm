@@ -73,7 +73,7 @@ rec {
     exit 0 ;;
   esac
   for a in "$@"; do case "$a" in --socket-path=*) sock="''${a#--socket-path=}" ;; esac; done
-  ${pkgs.socat}/bin/socat UNIX-LISTEN:"$sock",fork /dev/null &
+  ${pkgs.socat}/bin/socat UNIX-LISTEN:"$(printf '%s' "$sock" | ${pkgs.gnused}/bin/sed -e 's/[^[:alnum:]/._-]/\\&/g')",fork /dev/null &
   echo $! > "$LOG/$unit.pid"
   EOF
   # setsid: the real one, after SETSID_DELAY seconds if that is set — a stop
@@ -131,7 +131,7 @@ rec {
   # as by a guest that does not react to it. Each command goes to $LOG/qmp.
   if [ -n "''${QMP:-}" ]; then
     qmp=$(grep -o -- "-qmp 'unix:[^']*" "$LOG/qemu.sh" | head -1); qmp="''${qmp#"-qmp 'unix:"}"
-    ${pkgs.socat}/bin/socat UNIX-LISTEN:"$qmp",fork EXEC:"$STUBS/qmp" &
+    ${pkgs.socat}/bin/socat UNIX-LISTEN:"$(printf '%s' "$qmp" | ${pkgs.gnused}/bin/sed -e 's/[^[:alnum:]/._-]/\\&/g')",fork EXEC:"$STUBS/qmp" &
     listener=$!
   fi
   touch "$LOG/started"
