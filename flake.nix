@@ -660,9 +660,10 @@
           '') (lib.attrNames vmFlavors)}
           touch $out
         '';
-        # Every built-in profile on every flavor: it parses, and its values
-        # pass the settings checks (a token budget only where tokens are
-        # counted).
+        # Every built-in profile on every flavor: it parses, its values pass
+        # the settings checks (a token budget only where tokens are counted),
+        # and every NAME=value line of it is in effect: --show-config has a
+        # row for that setting with that value, from that line of it.
         profiles = pkgs.runCommand "profiles" { } ''
           mkdir "$TMPDIR/home"
           ${lib.concatMapStrings (flavor: let r = self.packages.${system}.${flavor}; in ''
@@ -673,6 +674,11 @@
                 echo "FAIL: ${flavor}, profile $n: $(cat "$TMPDIR/${flavor}-$n/err")" >&2; exit 1
               fi
               grep -q " profile $n:" "$TMPDIR/${flavor}-$n/out" || { echo "FAIL: ${flavor}, profile $n: no setting from it" >&2; exit 1; }
+              grep -n '^[A-Z]' "$p" | while IFS=: read -r ln line; do
+                k="''${line%%=*}" v="''${line#*=}"
+                awk -v k="$k" -v o="profile $n:$ln" -v v="$v" '$1 == k && $2 " " $3 == o && $NF == v { f = 1 } END { exit !f }' "$TMPDIR/${flavor}-$n/out" \
+                  || { echo "FAIL: ${flavor}, profile $n: $k=$v (line $ln) is not in effect: $(grep "^  $k " "$TMPDIR/${flavor}-$n/out")" >&2; exit 1; }
+              done || exit 1
               echo "ok: ${flavor}, profile $n"
             done
           '') (lib.attrNames vmFlavors)}
