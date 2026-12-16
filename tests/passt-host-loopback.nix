@@ -66,9 +66,10 @@ let
     esac
     dump=()
     [ -n "$pcap" ] && dump=(-object "filter-dump,id=egress-dump,netdev=usernet,file=$pcap,maxlen=4096")
-    # Generous: on a CI runner without KVM the test VM is emulated and this
-    # guest is emulated inside it, around fifteen times slower than nested
-    # emulation under KVM (minutes per boot, where it takes half a minute).
+    # This guest has no KVM inside the test VM, so it runs emulated: about
+    # ten seconds a boot when the test VM itself has KVM. (When it does not,
+    # the test stops before any boot: see the test script.) The bound is
+    # generous for a slow or busy machine.
     # The whole guest is its initramfs, unpacked into memory, and the
     # host-loopback check's closure (iproute2 since microvm-policy v0.9.1)
     # takes about 100 MiB of it: 256 MiB failed to unpack it. A panic
@@ -150,6 +151,21 @@ pkgs.testers.runNixOSTest {
     def reaches_host(got, url):
         return "host-lo" in got[url]
 
+    # Emulation inside emulation is out of reach: with the test VM itself
+    # emulated (no KVM on the machine running the test, as on CI's runners),
+    # each probe guest boot takes 700 to over 1500 seconds instead of ten,
+    # and the four of them run past every timeout. Rather than fail after
+    # forty minutes, stop here and say what to do. systemd-detect-virt says
+    # kvm under KVM and qemu under QEMU's emulation.
+    host.start()
+    virt = host.execute("systemd-detect-virt")[1].strip()
+    assert virt != "qemu", (
+        "the test VM runs emulated (systemd-detect-virt: qemu), so the probe guests "
+        "would be emulated inside it, a hundred times slower than with KVM and past "
+        "every timeout. Build checks.x86_64-linux.passt-host-loopback on a machine "
+        "with KVM and push the result to the cache: "
+        "nix build --print-out-paths .#checks.x86_64-linux.passt-host-loopback | cachix push nix-gizmos"
+    )
     start_all()
     host.wait_for_unit("lo4.service"); host.wait_for_unit("lo6.service")
     host.wait_for_unit("systemd-resolved.service")
