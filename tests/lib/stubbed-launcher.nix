@@ -115,6 +115,7 @@ rec {
   cat > $STUBS/qemu <<'EOF'
   #!${pkgs.bash}/bin/bash
   cat "$1" > "$LOG/qemu.sh"
+  umask > "$LOG/umask"
   dir=$(sed -n 's/^--shared-dir=//p' "$LOG"/*-guest.args)
   echo "$dir" > "$LOG/exported"
   cp -a "$dir" "$LOG/boot"

@@ -147,8 +147,12 @@
         exec {_QEMU_LOCK_FD}>"$INSTANCE_DIR/qemu.lock"
         @av:util-linux@/bin/flock -n "$_QEMU_LOCK_FD"
 
-        # Run QEMU with corrected paths
+        # Run QEMU with corrected paths. Under umask 077: the runner makes the
+        # CRI and store images, which hold container layers and the guest's
+        # writable store, and QEMU its sockets; the reports after it are
+        # the user's alone too.
         _VM_RC=0
+        umask 077
         bash <(@av:gnused@/bin/sed "${_SED_ARGS[@]}" @av:runner@/bin/microvm-run) || _VM_RC=$?
         exec {_QEMU_LOCK_FD}>&-
         _QEMU_LOCK_FD=""

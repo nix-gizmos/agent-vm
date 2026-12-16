@@ -384,6 +384,18 @@ pkgs.runCommand "instance-share" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite 
   [ "$(jq -r .agentHome $TMPDIR/unnamed/instance.json)" = "$TMPDIR/data/claude-microvm/w-$HASH" ] \
     && ok "without MICROVM_NAME, the default agent home is still <basename>-<hash of the work dir>" \
     || bad "unnamed agent home: $(jq -r .agentHome $TMPDIR/unnamed/instance.json)"
+  # What is kept for a project is the user's alone (#72): left 0755 and 0644
+  # by an older launcher, tightened on the next launch; new ones made so; and
+  # the runner, which makes the disk images, under umask 077.
+  D=$TMPDIR/data/claude-microvm; H=$D/w-$HASH
+  chmod 755 $D $H; mkdir -p $H-cri; chmod 755 $H-cri; touch $H-cri/cri-storage.img; chmod 644 $H-cri/cri-storage.img
+  launch modes AGENT_HOME= XDG_DATA_HOME=$TMPDIR/data
+  m="$(stat -c "%a" $D $H $H-cri $H-cri/cri-storage.img | tr "\n" " ")"
+  [ "$(cat $TMPDIR/modes/rc)" = 0 ] && [ "$m" = "700 700 700 600 " ] \
+    && ok "the data dir, an agent home, its -cri dir and image are tightened to 700 and 600" || bad "modes after a launch: $m"
+  launch modes2 MICROVM_NAME=fresh AGENT_HOME= XDG_DATA_HOME=$TMPDIR/data
+  [ "$(stat -c %a $D/by-name/fresh/home)" = 700 ] && ok "...and a new agent home is made 700" || bad "new home: $(stat -c %a $D/by-name/fresh/home)"
+  [ "$(cat $TMPDIR/modes/umask)" = 0077 ] && ok "the runner, which makes the disk images, runs under umask 077" || bad "runner umask: $(cat $TMPDIR/modes/umask)"
   SC=$(jq -r .units.scope $NJ)
   grep -qx -- "--description=claude microvm $NID: the VM, for my-proj.v2 ($WORK_DIR)" $L/$SC.opts \
     && grep -qx -- "--description=claude microvm $NID: virtiofsd for /work, for my-proj.v2 ($WORK_DIR)" $L/$(jq -r .units.work $NJ).opts \

@@ -1,5 +1,21 @@
         # --- Agent home share (virtiofsd) ---
         DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+        # What the launcher keeps for a project is the user's alone: an agent
+        # home holds the agent's sign-ins and sessions, its -cri and -store
+        # images container layers and writable-store snapshots, its -egress
+        # dir what the guest sent. Directories are made 700, and tightened
+        # if an older launcher left them 0755; the data dir that holds the
+        # default homes first, which covers everything in it. An AGENT_HOME
+        # the user names keeps the mode it has; one made here is 700.
+        _private () { # mode, path
+          chmod "$1" -- "$2" 2>/dev/null || echo "warning: cannot make $2 the user's alone (chmod $1)" >&2
+        }
+        _private_dir () { # path: its parents as the umask has them
+          mkdir -p -- "$(dirname -- "$1")"
+          ( umask 077; mkdir -p -- "$1" )
+          _private 700 "$1"
+        }
+        _private_dir "$DATA_HOME/@av:dataDirName@"
         # The project's own agent home, which a launch uses unless it is
         # ephemeral or AGENT_HOME says otherwise. The default is per project:
         # <name>-<hash of WORK>, the hash keeping apart two directories that
@@ -30,8 +46,7 @@
           # but its egress logs. A container image cache kept across launches
           # would carry state from one into the next.
           _EPHEMERAL_ROOT="$DATA_HOME/@av:dataDirName@/.ephemeral"
-          mkdir -p "$_EPHEMERAL_ROOT"
-          chmod 700 "$_EPHEMERAL_ROOT"
+          _private_dir "$_EPHEMERAL_ROOT"
           # Each home is locked by its own directory, held — by this launcher
           # and, inherited, by QEMU — for as long as the launch runs. Not by
           # the instance lock: that is under XDG_RUNTIME_DIR, this under
@@ -65,12 +80,18 @@
             exec {_fd}<&-
           done
           AGENT_HOME="$AGENT_TEMP/home"
+          _AGENT_HOME_OURS=1
         elif [ -z "${AGENT_HOME:-}" ]; then
           AGENT_HOME="$PROJECT_HOME"
+          _AGENT_HOME_OURS=1
+        else
+          _AGENT_HOME_OURS=0
         fi
         AGENT_DIR="$(realpath "$AGENT_HOME" 2>/dev/null || echo "$AGENT_HOME")"
         if [ ! -d "$AGENT_DIR" ]; then
-          mkdir -p "$AGENT_DIR"
+          _private_dir "$AGENT_DIR"
+        elif [ "$_AGENT_HOME_OURS" = 1 ]; then
+          _private 700 "$AGENT_DIR"
         fi
         # EGRESS_ENDPOINTS' key files against the agent home as it resolves,
         # now that it is chosen: a default home may be a symlink to somewhere
@@ -170,8 +191,7 @@
           else
             EGRESS_DIR="$AGENT_DIR-egress"
           fi
-          mkdir -p "$EGRESS_DIR"
-          chmod 700 "$EGRESS_DIR"
+          _private_dir "$EGRESS_DIR"
           _EGRESS_STAMP="$(date +%Y%m%d-%H%M%S)-${ID%%-*}"
 
           case "$EGRESS_POLICY" in monitor|alert)
@@ -400,8 +420,13 @@
           CRI_ATTACH=0
         fi
         if [ "$CRI_ATTACH" -eq 1 ]; then
-          mkdir -p "$CRI_STATE_DIR"
+          _private_dir "$CRI_STATE_DIR"
+        elif [ -d "$CRI_STATE_DIR" ]; then
+          _private 700 "$CRI_STATE_DIR"
         fi
+        # The image itself, made by the runner under its umask 077 (80-run.sh),
+        # or 0644 by an older launcher.
+        if [ -f "$CRI_IMG" ]; then _private 600 "$CRI_IMG"; fi
 
         @av:storeOverlayVolume@
 
