@@ -56,6 +56,11 @@ let
       ok = countOf "\${XDG_RUNTIME_DIR:-/tmp}/claude-vm-seed.lock" == countOf "flock 9";
     }
     {
+      # flock is one VM's; two VMs on one agent home take turns by mkdir on it.
+      name = "the seeding also takes the lock on the agent home, between VMs, and gives it back";
+      ok = lib.hasInfix ''mkdir "$_seed_lock"'' seedRegion && lib.hasInfix ''rmdir "$_seed_lock"'' seedRegion;
+    }
+    {
       name = "no CLAUDE.md write happens outside a lock region";
       ok = !(lib.hasInfix "~/.claude/CLAUDE.md" outside);
     }
@@ -93,10 +98,13 @@ pkgs.testers.runNixOSTest {
             assert ok, name
             print(f"ok: {name}")
 
-    def seed(home, shells):
+    def seed(home, shells, vms=False):
+        # vms: each shell with a runtime dir of its own, so a flock of its
+        # own, as shells in two VMs on one agent home have.
+        rt = "XDG_RUNTIME_DIR=$(mktemp -d)" if vms else ""
         machine.succeed(
             f"for i in $(seq 1 {shells}); do "
-            f"(HOME={home} bash ${seedScript} >/dev/null 2>&1) & done; wait"
+            f"({rt} HOME={home} bash ${seedScript} >/dev/null 2>&1) & done; wait"
         )
 
     def counts(home):
@@ -115,6 +123,27 @@ pkgs.testers.runNixOSTest {
             seed(home, 8)
             for m, n in counts(home).items():
                 assert n == 1, f"round {r}: {m} appears {n} times, expected 1"
+
+    # Two VMs on one agent home (two launches on one project): no flock in
+    # common, only the agent home's lock.
+    with subtest("shells with no flock in common, as in two VMs, seed each block once"):
+        for r in range(1, 4):
+            home = f"/tmp/vms{r}"
+            machine.succeed(f"mkdir -p {home}/.claude && : > {home}/.claude/CLAUDE.md")
+            seed(home, 8, vms=True)
+            for m, n in counts(home).items():
+                assert n == 1, f"round {r}, VMs: {m} appears {n} times, expected 1"
+            machine.fail(f"test -e {home}/.microvm-seed.lock")
+
+    # A VM that died while seeding left the lock: taken over once it is a
+    # minute old, so the next login still seeds.
+    with subtest("a lock left by a VM that died is taken over"):
+        home = "/tmp/stale"
+        machine.succeed(f"mkdir -p {home}/.claude {home}/.microvm-seed.lock && touch -d '2 minutes ago' {home}/.microvm-seed.lock")
+        seed(home, 1)
+        for m, n in counts(home).items():
+            assert n == 1, f"after a stale lock: {m} appears {n} times, expected 1"
+        machine.fail(f"test -e {home}/.microvm-seed.lock")
 
     # A fresh agent home has no ~/.claude until the agent's own shellInit makes
     # it. A block guarded on the directory and placed before that init was

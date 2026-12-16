@@ -436,6 +436,22 @@ in
       # after a new block is introduced, before either appends, seeding it
       # twice. Serialise the whole region.
       exec 9>"''${XDG_RUNTIME_DIR:-/tmp}/claude-vm-seed.lock" 2>/dev/null && flock 9
+      # That lock is this VM's alone, and the agent home may be another's at
+      # the same time (two launches on one project): flock does not reach
+      # across virtiofs, whose clients each keep their own. mkdir on the
+      # share does — the host makes the directory, once — so it is the lock
+      # between VMs. One left by a VM that died while seeding (it takes
+      # seconds) is taken over after a minute; one that is not free within
+      # thirty seconds is gone without, as before it existed.
+      _seed_lock="$HOME/.microvm-seed.lock" _seed_held=""
+      for _seed_i in $(seq 1 300); do
+        if mkdir "$_seed_lock" 2>/dev/null; then _seed_held=1; break; fi
+        if [ -n "$(find "$_seed_lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+          rmdir "$_seed_lock" 2>/dev/null || true
+          continue
+        fi
+        sleep 0.1
+      done
 
       ${cfg.shellInit}
 
@@ -494,6 +510,8 @@ config snippet may too.
 COPYEOF
       fi
 
+      if [ -n "$_seed_held" ]; then rmdir "$_seed_lock" 2>/dev/null || true; fi
+      unset _seed_lock _seed_held _seed_i
       exec 9>&-
 
       cd /work 2>/dev/null || true

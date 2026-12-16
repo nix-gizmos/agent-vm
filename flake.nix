@@ -394,6 +394,7 @@
             };
             settingsSeed = if settingsFile != null then optional "settings-seed.sh" {
               inherit settingsFile;
+              flock = "${pkgs.util-linux}/bin/flock";
               settingsJsonCheck = lib.optionalString (lib.hasSuffix ".json" settingsFile)
                 (optional "settings-json-check.sh" { jq = "${pkgs.jq}"; });
             } else ''
