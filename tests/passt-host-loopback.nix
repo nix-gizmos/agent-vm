@@ -66,17 +66,21 @@ let
     esac
     dump=()
     [ -n "$pcap" ] && dump=(-object "filter-dump,id=egress-dump,netdev=usernet,file=$pcap,maxlen=4096")
-    # This guest has no KVM inside the test VM, so it runs emulated: about
-    # ten seconds a boot when the test VM itself has KVM. (When it does not,
-    # the test stops before any boot: see the test script.) The bound is
-    # generous for a slow or busy machine.
+    # Emulated (accel=tcg), always: 30 to 50 seconds a boot in a test VM
+    # with KVM. With KVM the test VM usually has a /dev/kvm of its own, and
+    # this guest would run under KVM nested two deep, three on a CI runner,
+    # which is itself a VM: 10 to 46 seconds a boot here, but 700 to over
+    # 1500 on CI's runners (#78), with /dev/kvm on all of them. Emulation
+    # does not depend on how well the machine nests. The bound is over ten
+    # times the slowest boot. (A test VM that is itself emulated is stopped
+    # before any boot: see the test script.)
     # The whole guest is its initramfs, unpacked into memory, and the
     # host-loopback check's closure (iproute2 since microvm-policy v0.9.1)
     # takes about 100 MiB of it: 256 MiB failed to unpack it. A panic
     # reboots, which -no-reboot turns into QEMU ending, at once rather than
     # at the timeout.
     _t0=$(date +%s)
-    timeout 1500 ${qemu}/bin/qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 512 \
+    timeout 600 ${qemu}/bin/qemu-system-x86_64 -machine q35,accel=tcg -m 512 \
       -nographic -no-reboot -nodefaults -serial stdio \
       -sandbox on,obsolete=deny,resourcecontrol=deny \
       -kernel ${guest}/bzImage -initrd ${guest}/initrd \
@@ -152,10 +156,9 @@ pkgs.testers.runNixOSTest {
         return "host-lo" in got[url]
 
     # Emulation inside emulation is out of reach: with the test VM itself
-    # emulated (no KVM on the machine running the test, as on CI's runners),
-    # each probe guest boot takes 700 to over 1500 seconds instead of ten,
-    # and the four of them run past every timeout. Rather than fail after
-    # forty minutes, stop here and say what to do. systemd-detect-virt says
+    # emulated (no KVM on the machine running the test), each probe guest
+    # boot would take many times its timeout. Rather than fail after the
+    # four timeouts, stop here and say what to do. systemd-detect-virt says
     # kvm under KVM and qemu under QEMU's emulation.
     host.start()
     virt = host.execute("systemd-detect-virt")[1].strip()
