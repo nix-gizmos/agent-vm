@@ -58,7 +58,13 @@ let
     {
       # flock is one VM's; two VMs on one agent home take turns by mkdir on it.
       name = "the seeding also takes the lock on the agent home, between VMs, and gives it back";
-      ok = lib.hasInfix ''mkdir "$_seed_lock"'' seedRegion && lib.hasInfix ''rmdir "$_seed_lock"'' seedRegion;
+      ok = lib.hasInfix ''mkdir "$_seed_lock"'' seedRegion && lib.hasInfix ''rmdir -- "$_seed_lock"'' seedRegion;
+    }
+    {
+      # A shell that has not got it seeds nothing, and gives back only its own.
+      name = "the seeding runs only with the agent home's lock held, and releases only its own";
+      ok = lib.hasInfix ''if [ -n "$_seed_held" ]; then'' seedRegion
+        && lib.hasInfix ''[ "$(cat "$_seed_lock/owner" 2>/dev/null)" = "$_seed_tok" ]'' seedRegion;
     }
     {
       name = "no CLAUDE.md write happens outside a lock region";
@@ -144,6 +150,32 @@ pkgs.testers.runNixOSTest {
         for m, n in counts(home).items():
             assert n == 1, f"after a stale lock: {m} appears {n} times, expected 1"
         machine.fail(f"test -e {home}/.microvm-seed.lock")
+
+    # ...and so is one left by a VM that died while taking a lock over.
+    with subtest("a takeover lock left by a VM that died is cleared"):
+        home = "/tmp/stale2"
+        machine.succeed(
+            f"mkdir -p {home}/.claude {home}/.microvm-seed.lock {home}/.microvm-seed.lock.takeover"
+            f" && touch -d '2 minutes ago' {home}/.microvm-seed.lock {home}/.microvm-seed.lock.takeover")
+        seed(home, 1)
+        for m, n in counts(home).items():
+            assert n == 1, f"after a stale takeover lock: {m} appears {n} times, expected 1"
+        machine.fail(f"test -e {home}/.microvm-seed.lock || test -e {home}/.microvm-seed.lock.takeover")
+
+    # A lock another VM holds and keeps fresh, past the wait: this shell seeds
+    # nothing, says so, and leaves the other's lock alone.
+    with subtest("without the lock nothing is seeded, and another's lock stays"):
+        home = "/tmp/foreign"
+        machine.succeed(
+            f"mkdir -p {home}/.claude {home}/.microvm-seed.lock && : > {home}/.claude/CLAUDE.md"
+            f" && echo other > {home}/.microvm-seed.lock/owner")
+        machine.succeed(
+            f"(while [ ! -e /tmp/foreign-done ]; do touch {home}/.microvm-seed.lock; sleep 5; done) >/dev/null 2>&1 &"
+            f" HOME={home} XDG_RUNTIME_DIR=$(mktemp -d) bash ${seedScript} >/dev/null 2>/tmp/foreign-err;"
+            " touch /tmp/foreign-done")
+        assert machine.succeed(f"wc -c < {home}/.claude/CLAUDE.md").strip() == "0", "seeded without the lock"
+        machine.succeed("grep -q 'seed lock .* was not free within 90 s' /tmp/foreign-err")
+        assert machine.succeed(f"cat {home}/.microvm-seed.lock/owner").strip() == "other"
 
     # A fresh agent home has no ~/.claude until the agent's own shellInit makes
     # it. A block guarded on the directory and placed before that init was
