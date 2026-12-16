@@ -443,6 +443,36 @@ pkgs.runCommand "instance-share" { nativeBuildInputs = [ pkgs.socat pkgs.sqlite 
     ok "a runtime dir too long for a socket path is refused, before any daemon starts, leaving nothing"
   else bad "long runtime dir: rc $(cat $TMPDIR/longruntime/rc), left $(ls -A $LONG)"; cat $TMPDIR/longruntime/out >&2; fi
 
+  # --- paths and keys into QEMU's command line and the env file (#72) -------
+  # sed's own characters in a path reach QEMU as they are: the CRI image under
+  # an agent home with &, | and \, the sockets under such a runtime dir.
+  H="$TMPDIR/a&b|c\\d"; RT2="$TMPDIR/r&t|u"; mkdir -p "$H" "$RT2"
+  launch sedchars AGENT_HOME="$H" XDG_RUNTIME_DIR="$RT2" ENABLE_CRI=docker
+  L=$TMPDIR/sedchars
+  if [ "$(cat $L/rc)" = 0 ] && grep -qF "file=$H-cri/cri-storage.img," $L/qemu.sh \
+     && grep -qF -- "-qmp unix:$RT2/claude-microvm/vms/" $L/qemu.sh; then
+    ok "a path with &, | or \\ reaches QEMU's command line as it is"
+  else bad "sed characters: rc $(cat $L/rc)"; grep -o -- "file=[^,]*cri-storage.img" $L/qemu.sh >&2; cat $L/out >&2; fi
+  # What QEMU cannot take is refused before anything starts.
+  H2="$TMPDIR/a,b"; mkdir -p "$H2"
+  launch comma AGENT_HOME="$H2"
+  if [ "$(cat $TMPDIR/comma/rc)" != 0 ] && grep -qF "AGENT_HOME=$H2 holds a ', a comma or a newline" $TMPDIR/comma/out \
+     && [ -z "$(find $TMPDIR/comma -name '*.args')" ]; then
+    ok "an agent home with a comma is refused before any daemon"
+  else bad "comma in the agent home: rc $(cat $TMPDIR/comma/rc)"; cat $TMPDIR/comma/out >&2; fi
+  RT3="$TMPDIR/r't"; mkdir -p "$RT3"
+  launch quote XDG_RUNTIME_DIR="$RT3"
+  if [ "$(cat $TMPDIR/quote/rc)" != 0 ] && grep -qF "holds a ', a comma or a newline" $TMPDIR/quote/out \
+     && [ -z "$(find $TMPDIR/quote -name '*.args')" ]; then
+    ok "a runtime dir with a quote is refused before any daemon"
+  else bad "quote in the runtime dir: rc $(cat $TMPDIR/quote/rc)"; cat $TMPDIR/quote/out >&2; fi
+  # An API key is data in the env file the guest sources, whatever it holds.
+  KEY='sk-$(touch "'"$TMPDIR"'/pwned") "x"; y'
+  launch key ANTHROPIC_API_KEY="$KEY"
+  got="$(env -i ${pkgs.bash}/bin/bash -c 'set -a; source "$1"; printf %s "$ANTHROPIC_API_KEY"' _ $TMPDIR/key/boot/env)"
+  if [ "$got" = "$KEY" ] && [ ! -e "$TMPDIR/pwned" ]; then ok "an API key is written as data: sourced, it is the key, and runs nothing"
+  else bad "the key, sourced: [$got], pwned: $([ -e $TMPDIR/pwned ] && echo yes || echo no)"; grep ANTHROPIC $TMPDIR/key/boot/env >&2; fi
+
   [ "$fail" -eq 0 ] || exit 1
   touch $out
 ''

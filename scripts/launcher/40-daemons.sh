@@ -88,6 +88,13 @@
           _AGENT_HOME_OURS=0
         fi
         AGENT_DIR="$(realpath "$AGENT_HOME" 2>/dev/null || echo "$AGENT_HOME")"
+        # The disk images beside it (-cri, -store) go into QEMU's command line
+        # inside '…' and between commas, where no escaping helps.
+        case "$AGENT_DIR" in *[\',$'\n']*)
+          echo "error: the agent home $AGENT_DIR holds a ', a comma or a newline, which QEMU's command line cannot take for the disk images beside it" >&2
+          echo "       set AGENT_HOME to a path without them" >&2
+          exit 1 ;;
+        esac
         if [ ! -d "$AGENT_DIR" ]; then
           _private_dir "$AGENT_DIR"
         elif [ "$_AGENT_HOME_OURS" = 1 ]; then
