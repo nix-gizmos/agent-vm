@@ -16,6 +16,17 @@ let
     runtimeInputs = with pkgs; [ coreutils microvmEnvGet ];
     text = builtins.readFile ../scripts/registry-mirrors.sh;
   };
+
+  # The CNI plugins every runtime here execs, and what CNI_PATH tells everyone
+  # else. One directory for both, so a tool that checks for plugins (e.g.
+  # `nix-compose doctor`) sees what the runtimes will actually run. dnsname is
+  # not in cni-plugins; nix-compose's network chain needs it, and the package
+  # wires in its dnsmasq.
+  cniPlugins = pkgs.symlinkJoin {
+    name = "cni-plugins-with-dnsname";
+    paths = [ pkgs.cni-plugins pkgs.dnsname-cni ];
+  };
+  cniBin = "${cniPlugins}/bin";
 in
 {
   options.claude-vm.cri = {
@@ -124,6 +135,11 @@ CRIEOF
     # docker's (docker0, br-<id>), and containerd/nerdctl.
     networking.firewall.trustedInterfaces = [ "cni0" "podman+" "docker+" "br-+" "nerdctl+" ];
 
+    # The runtimes take bin_dir from their own configs below; this is for the
+    # tools that look for the plugins themselves. tests/cri-cni.nix keeps the
+    # two the same.
+    environment.variables.CNI_PATH = cniBin;
+
     users.groups.docker = {};
     users.users.agent.extraGroups = [ "docker" ];
 
@@ -133,7 +149,7 @@ CRIEOF
       crun
       cri-o
       conmon
-      cni-plugins
+      cniPlugins
       cri-tools
       nerdctl
       kubectl
@@ -185,7 +201,7 @@ CRIEOF
         [plugins."io.containerd.cri.v1.runtime"]
           snapshotter = "overlayfs"
           [plugins."io.containerd.cri.v1.runtime".cni]
-            bin_dir = "${pkgs.cni-plugins}/bin"
+            bin_dir = "${cniBin}"
             conf_dir = "/etc/cni/net.d"
           [plugins."io.containerd.cri.v1.runtime".containerd]
             default_runtime_name = "runc"
@@ -216,7 +232,7 @@ CRIEOF
         [plugins."io.containerd.cri.v1.runtime"]
           snapshotter = "overlayfs"
           [plugins."io.containerd.cri.v1.runtime".cni]
-            bin_dir = "${pkgs.cni-plugins}/bin"
+            bin_dir = "${cniBin}"
             conf_dir = "/etc/cni/net.d"
           [plugins."io.containerd.cri.v1.runtime".containerd]
             default_runtime_name = "crun"
@@ -241,7 +257,7 @@ CRIEOF
 
         [crio.network]
           network_dir = "/etc/cni/net.d"
-          plugin_dirs = ["${pkgs.cni-plugins}/bin"]
+          plugin_dirs = ["${cniBin}"]
 
         [crio.runtime]
           conmon = "${pkgs.conmon}/bin/conmon"
