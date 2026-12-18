@@ -135,9 +135,9 @@ CRIEOF
     # docker's (docker0, br-<id>), and containerd/nerdctl.
     networking.firewall.trustedInterfaces = [ "cni0" "podman+" "docker+" "br-+" "nerdctl+" ];
 
-    # The runtimes take bin_dir from their own configs below; this is for the
-    # tools that look for the plugins themselves. tests/cri-cni.nix keeps the
-    # two the same.
+    # The runtimes take their plugin directory from their own configs below;
+    # this is for the tools that look for the plugins themselves.
+    # tests/cri-cni.nix keeps the two the same.
     environment.variables.CNI_PATH = cniBin;
 
     users.groups.docker = {};
@@ -191,7 +191,11 @@ CRIEOF
           gid = 1000
 
         [plugins."io.containerd.cri.v1.images"]
-          sandbox_image = "registry.k8s.io/pause:3.10"
+          # Version 3 keys only: containerd ignores any other with just a warning,
+          # as it did sandbox_image, cni bin_dir and runtime.snapshotter here.
+          # checks.cri-cni fails on that warning. No pause image is set, so
+          # containerd's default is the one used.
+          snapshotter = "overlayfs"
 
         # Per-registry hosts.toml, written at boot by cri-registry-mirrors when
         # REGISTRY_MIRRORS is set; an empty or missing directory changes nothing.
@@ -199,9 +203,8 @@ CRIEOF
           config_path = "/etc/containerd/certs.d"
 
         [plugins."io.containerd.cri.v1.runtime"]
-          snapshotter = "overlayfs"
           [plugins."io.containerd.cri.v1.runtime".cni]
-            bin_dir = "${cniBin}"
+            bin_dirs = ["${cniBin}"]
             conf_dir = "/etc/cni/net.d"
           [plugins."io.containerd.cri.v1.runtime".containerd]
             default_runtime_name = "runc"
@@ -222,7 +225,11 @@ CRIEOF
           gid = 1000
 
         [plugins."io.containerd.cri.v1.images"]
-          sandbox_image = "registry.k8s.io/pause:3.10"
+          # Version 3 keys only: containerd ignores any other with just a warning,
+          # as it did sandbox_image, cni bin_dir and runtime.snapshotter here.
+          # checks.cri-cni fails on that warning. No pause image is set, so
+          # containerd's default is the one used.
+          snapshotter = "overlayfs"
 
         # Per-registry hosts.toml, written at boot by cri-registry-mirrors when
         # REGISTRY_MIRRORS is set; an empty or missing directory changes nothing.
@@ -230,9 +237,8 @@ CRIEOF
           config_path = "/etc/containerd/certs.d"
 
         [plugins."io.containerd.cri.v1.runtime"]
-          snapshotter = "overlayfs"
           [plugins."io.containerd.cri.v1.runtime".cni]
-            bin_dir = "${cniBin}"
+            bin_dirs = ["${cniBin}"]
             conf_dir = "/etc/cni/net.d"
           [plugins."io.containerd.cri.v1.runtime".containerd]
             default_runtime_name = "crun"
@@ -315,7 +321,9 @@ CRIEOF
       # containers then die with `exec: "runc": executable file not found in $PATH`.
       # Same for `ctr` and rootful nerdctl in the default namespace. See
       # docs/CRI-GOTCHAS.md.
-      path = [ pkgs.runc pkgs.crun ];
+      # iptables: the CNI plugins (bridge ipMasq, portmap, firewall) find it on
+      # the PATH of the runtime that execs them; they are not wrapped with it.
+      path = [ pkgs.runc pkgs.crun pkgs.iptables ];
       serviceConfig = {
         ExecStart = "${pkgs.containerd}/bin/containerd --config /etc/containerd/config.toml";
         # Proxy env for registry pulls under a sealed netdev (shadow/enforce):
@@ -340,7 +348,8 @@ CRIEOF
       wantedBy = [ ];
       # Same shim PATH gap as above — its CRI runtime pins crun absolutely, but any
       # other namespace on this socket would fall back to a PATH lookup.
-      path = [ pkgs.runc pkgs.crun ];
+      # iptables as above.
+      path = [ pkgs.runc pkgs.crun pkgs.iptables ];
       serviceConfig = {
         ExecStart = "${pkgs.containerd}/bin/containerd --config /etc/containerd/config-crun.toml";
         EnvironmentFile = "-/run/cri-proxy.env";
@@ -500,6 +509,8 @@ CRIEOF
       after = [ "network.target" "var-lib-containers.mount" ];
       wants = [ "network.target" ];
       wantedBy = [ ];
+      # For the CNI plugins it execs, as for containerd above.
+      path = [ pkgs.iptables ];
       serviceConfig = {
         ExecStart = "${pkgs.cri-o}/bin/crio --config /etc/crio/crio.conf";
         EnvironmentFile = "-/run/cri-proxy.env";
