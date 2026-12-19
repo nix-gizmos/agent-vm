@@ -96,6 +96,42 @@ docker rm -f probe
 Versions this was traced on: moby 29.6.2 (bundled runc 1.3.6), store runc 1.4.3, crun 1.27.1,
 containerd 2.3.3.
 
+## containerd ignores config keys it does not know, with only a warning
+
+A key containerd's config version 3 does not have is logged as `Ignoring unknown key in TOML`
+and dropped; the daemon starts as if it were absent. Three of ours were:
+
+- **`cni.bin_dir`** (it is `bin_dirs`, a list, now). containerd looked for plugins in
+  `/opt/cni/bin`, which does not exist in the guest, and every pod with a network failed:
+  `plugin type="loopback" failed (add): failed to find plugin "loopback" in path
+  [/opt/cni/bin]`. Docker, podman and nerdctl have their own networking and never noticed;
+  nix-compose fell back to host networking before getting that far.
+- **`images.sandbox_image`** (now `images.pinned_images.sandbox`). Not set any more:
+  containerd's default pause image was the one in use all along.
+- **`runtime.snapshotter`** (now `images.snapshotter`). Same value as the default.
+
+`checks.cri-cni` runs `containerd config dump` on both configs and fails on any such
+warning, and on a `bin_dirs` that is not the guest's `CNI_PATH`. By hand:
+
+```sh
+containerd --config /etc/containerd/config.toml config dump 2>&1 >/dev/null | grep -i 'unknown key'
+crictl info | grep -A2 binDirs
+```
+
+Behind the first one was a second: the CNI plugins are not wrapped with iptables and look for
+it on the PATH of the runtime that execs them. Without it on `containerd.service`'s `path`, a
+pod fails with `plugin type="bridge" failed (add): failed to locate iptables`. Both containerd
+units and `crio.service` carry it now. To try a pod with a network without a container image
+(the sandbox needs a cgroup parent under systemd cgroups):
+
+```sh
+echo '{"metadata":{"name":"t","namespace":"default","uid":"t"},"linux":{"cgroup_parent":"system.slice"}}' > /tmp/pod.json
+id=$(crictl runp /tmp/pod.json) && crictl inspectp -o go-template --template '{{.status.network.ip}}' "$id"
+crictl stopp "$id"; crictl rmp "$id"
+```
+
+Traced on containerd 2.4.1, cni-plugins 1.10.0.
+
 ## Debugging notes
 
 Things that cost time to rediscover when poking at container runtimes from inside the VM.

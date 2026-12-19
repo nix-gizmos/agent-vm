@@ -793,6 +793,10 @@
           runner = self.packages.${system}.claude;
           config = self.nixosConfigurations."claude-${system}".config;
         };
+        cri-cni = import ./tests/cri-cni.nix {
+          inherit pkgs lib;
+          config = self.nixosConfigurations."claude-${system}".config;
+        };
         # The proxy's own tests (Go units, egress-report, egress-integration)
         # run in microvm-policy's CI. This one stays: it tests the launcher's
         # config generation against the proxy it actually ships with.

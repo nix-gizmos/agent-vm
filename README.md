@@ -1882,3 +1882,10 @@ through Docker's or Podman's mirror.
 #### CNI networking
 
 A default bridge network (`cni0`, `10.88.0.0/16`) is configured automatically with masquerading, port mapping, and firewall support.
+
+The plugins are `cni-plugins` plus `dnsname`, in one directory that
+containerd (both instances) and CRI-O run them from. `CNI_PATH` names the same
+directory, so tools that look for plugins themselves see what the runtimes
+have: `nix-compose doctor`, for one, no longer reports them missing. The
+network config directory `/etc/cni/net.d` is the guest's own and not writable
+by the agent.
